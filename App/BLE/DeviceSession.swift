@@ -1,0 +1,285 @@
+import Foundation
+
+/// 连着的一台表：认证、读写设置、重启、升级
+@MainActor
+final class DeviceSession: ObservableObject {
+    enum Phase: Equatable {
+        case idle
+        case connecting
+        case needPin          // 表上已显示配对码，等用户输入
+        case ready            // 主程序，已认证
+        case upgradeMode      // 恢复程序（WeMate-XXXX-UPD），只能升级
+        case failed(String)
+        case done(String)     // 升级完成，表在重启
+    }
+
+    @Published var phase: Phase = .idle
+    @Published var info: [String: String] = [:]
+    @Published var config: [String: String] = [:]
+    @Published var displayRules = ""
+    @Published var busy = false
+    @Published var message: String?
+    @Published var needsReboot = false
+
+    @Published var upgradeProgress: Double = 0
+    @Published var upgradeStage = ""
+    @Published var upgrading = false
+
+    let ble: BLEClient
+    private(set) var device: FoundDevice?
+
+    init(ble: BLEClient) { self.ble = ble }
+
+    /// 广播名去掉 -UPD，作为这台表的身份（令牌、升级后找回它都用它）
+    var baseName: String {
+        let n = device?.name ?? ""
+        return n.hasSuffix("-UPD") ? String(n.dropLast(4)) : n
+    }
+
+    var firmwareVersion: String { info["ver"] ?? "" }
+
+    // MARK: 连接与认证
+
+    func open(_ dev: FoundDevice) async {
+        device = dev
+        phase = .connecting
+        message = nil
+        needsReboot = false
+        do {
+            try await ble.connect(dev)
+            if dev.isUpgradeMode {
+                info = Form.parse(try await ble.readText(WM.updInfo))
+                phase = .upgradeMode
+                return
+            }
+            info = Form.parse(try await ble.readText(WM.info))
+            if let tok = Keychain.token(for: baseName) {
+                ble.clearLines()
+                try await ble.write(WM.auth, "tok=\(tok)")
+                let r = try await statusLine(prefix: "auth=")
+                if r == "auth=ok" {
+                    try await loadSettings()
+                    phase = .ready
+                    return
+                }
+                Keychain.setToken(nil, for: baseName)
+            }
+            try await requestPin()
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    func requestPin() async throws {
+        ble.clearLines()
+        try await ble.write(WM.cmd, "pair")
+        _ = try await statusLine(prefix: "pin=")
+        phase = .needPin
+    }
+
+    func submitPin(_ pin: String) async {
+        busy = true
+        defer { busy = false }
+        do {
+            ble.clearLines()
+            try await ble.write(WM.auth, "pin=\(pin.trimmingCharacters(in: .whitespaces))")
+            let r = try await statusLine(prefix: "auth=")
+            guard r.hasPrefix("auth=ok") else {
+                message = "配对码不对或已过期（60 秒），请重新获取"
+                return
+            }
+            if let tok = Form.parse(r)["tok"] { Keychain.setToken(tok, for: baseName) }
+            try await loadSettings()
+            phase = .ready
+            message = nil
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func close() {
+        ble.disconnect()
+        phase = .idle
+        device = nil
+        info = [:]
+        config = [:]
+    }
+
+    /// 等一条以 prefix 开头的通知；途中出现 err= 就当失败
+    private func statusLine(prefix: String, timeout: TimeInterval = 10) async throws -> String {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0 else { throw BLEError.timeout }
+            let s = try await ble.nextLine(timeout: left)
+            if s.hasPrefix(prefix) { return s }
+            if s.hasPrefix("err=") { throw BLEError.device(Self.errText(s)) }
+        }
+    }
+
+    static func errText(_ s: String) -> String {
+        let why = String(s.dropFirst(4))
+        switch why {
+        case "busy": return "仪表忙，请稍后再试"
+        case "nvs": return "仪表保存失败（存储写不进去）"
+        case "display": return "显示规则格式不对"
+        case "recovery": return "仪表里没有可用的恢复程序，不能蓝牙升级"
+        case "size": return "升级包大小不对"
+        case "sha": return "传输校验失败，请重试"
+        case "target": return "不是这台仪表的固件"
+        case "flash": return "写入失败，请重试"
+        case "cmd": return "仪表固件不认识这条指令"
+        default: return why
+        }
+    }
+
+    // MARK: 设置
+
+    func loadSettings() async throws {
+        config = Form.parse(try await ble.readText(WM.cfg))
+        displayRules = try await ble.readText(WM.disp)
+    }
+
+    /// 只发改了的项
+    func save(changes: [(String, String)]) async {
+        guard !changes.isEmpty else { message = "没有改动"; return }
+        busy = true
+        defer { busy = false }
+        do {
+            ble.clearLines()
+            try await ble.write(WM.cfg, Form.encode(changes))
+            let r = try await statusLine(prefix: "ok")
+            if r.contains("reboot=1") { needsReboot = true }
+            try await loadSettings()
+            message = needsReboot ? "已保存，部分设置重启后生效" : "已保存"
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func saveDisplayRules(_ text: String) async {
+        busy = true
+        defer { busy = false }
+        do {
+            ble.clearLines()
+            try await ble.write(WM.disp, text)
+            _ = try await statusLine(prefix: "ok")
+            displayRules = try await ble.readText(WM.disp)
+            message = "显示规则已保存"
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func reboot() async {
+        do {
+            ble.clearLines()
+            try await ble.write(WM.cmd, "reboot")
+            message = "仪表正在重启"
+            needsReboot = false
+        } catch {
+            message = error.localizedDescription
+        }
+        close()
+    }
+
+    // MARK: 升级
+
+    /// 整个升级：主程序先发 upgrade 等它重启进恢复程序，再传包
+    func upgrade(_ pkg: WmfwPackage) async {
+        guard !upgrading else { return }
+        upgrading = true
+        upgradeProgress = 0
+        message = nil
+        defer { upgrading = false }
+        let name = baseName
+        do {
+            if phase != .upgradeMode {
+                upgradeStage = "让仪表进入升级模式…"
+                ble.clearLines()
+                try await ble.write(WM.cmd, "upgrade")
+                // 回 upgrading 后它就重启了，通知可能来不及到：不强求
+                _ = try? await statusLine(prefix: "upgrading", timeout: 3)
+                ble.disconnect()
+                upgradeStage = "等仪表重启…"
+                let dev = try await ble.waitForDevice(timeout: 45) {
+                    $0.isUpgradeMode && (name.isEmpty || $0.name.hasPrefix(name))
+                }
+                device = dev
+                upgradeStage = "连接升级模式…"
+                try await ble.connect(dev)
+                info = Form.parse(try await ble.readText(WM.updInfo))
+                phase = .upgradeMode
+            }
+            try await sendPackage(pkg)
+            upgradeStage = "升级完成，仪表正在重启"
+            ble.disconnect()
+            let v = pkg.imageVersion.map { " \($0)" } ?? ""
+            phase = .done("升级完成\(v)，仪表正在重启。\n大约 10 秒后可以重新连接。")
+        } catch {
+            upgradeStage = "升级失败"
+            message = error.localizedDescription
+        }
+    }
+
+    private func sendPackage(_ pkg: WmfwPackage) async throws {
+        let data = pkg.data
+        let total = data.count
+        upgradeStage = "开始传输…"
+        ble.clearLines()
+        try await ble.write(WM.updCtrl, "begin \(total) \(pkg.sha256Hex)")
+        let r = try await statusLine(prefix: "ready")
+        _ = r
+        let step = max(20, min(240, ble.maxFastWrite - 4))   // 固件一包最多收 256 字节数据
+        let ackEvery = 32768
+        var off = 0
+        var acked = 0
+        let t0 = Date()
+        while acked < total {
+            let limit = min(total, (acked / ackEvery + 1) * ackEvery)
+            while off < limit {
+                let n = min(step, limit - off)
+                var pkt = Data(count: 4)
+                pkt[0] = UInt8(off & 0xFF); pkt[1] = UInt8(off >> 8 & 0xFF)
+                pkt[2] = UInt8(off >> 16 & 0xFF); pkt[3] = UInt8(off >> 24 & 0xFF)
+                pkt.append(data.subdata(in: off..<(off + n)))
+                try await ble.writeFast(WM.updData, pkt)
+                off += n
+            }
+            // 等确认；5 秒没等到就问一下它收到哪了
+            var got: Int?
+            for attempt in 0..<4 {
+                do {
+                    let s = try await statusLine(prefix: "got ", timeout: 5)
+                    got = Int(s.dropFirst(4))
+                    break
+                } catch BLEError.timeout {
+                    if attempt == 3 { throw BLEError.timeout }
+                    try await ble.write(WM.updCtrl, "status")
+                }
+            }
+            guard let g = got else { throw BLEError.timeout }
+            acked = g
+            if acked != off { off = acked }   // 中间丢了：从它说的地方重发
+            upgradeProgress = Double(acked) / Double(total) * 0.8
+            let kbps = Double(acked) / 1024 / max(0.1, Date().timeIntervalSince(t0))
+            upgradeStage = String(format: "传输中 %d%%  %.1f KB/s", acked * 100 / total, kbps)
+        }
+        try await ble.write(WM.updCtrl, "end")
+        while true {
+            let s = try await ble.nextLine(timeout: 120)
+            if s == "check" {
+                upgradeStage = "仪表校验中…"
+            } else if s.hasPrefix("write ") {
+                let pct = Double(s.dropFirst(6)) ?? 0
+                upgradeProgress = 0.8 + pct / 500
+                upgradeStage = "写入中 \(Int(pct))%"
+            } else if s == "done" {
+                upgradeProgress = 1
+                return
+            } else if s.hasPrefix("err=") {
+                throw BLEError.device(Self.errText(s))
+            }
+        }
+    }
+}
