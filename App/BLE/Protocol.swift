@@ -27,7 +27,7 @@ enum WM {
 }
 
 /// application/x-www-form-urlencoded，值按 URL 编码；和固件网页表单同一套字段
-enum Form {
+enum FormCodec {
     static func parse(_ text: String) -> [String: String] {
         var out: [String: String] = [:]
         for pair in text.split(separator: "&", omittingEmptySubsequences: true) {

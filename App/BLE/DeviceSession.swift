@@ -48,11 +48,11 @@ final class DeviceSession: ObservableObject {
         do {
             try await ble.connect(dev)
             if dev.isUpgradeMode {
-                info = Form.parse(try await ble.readText(WM.updInfo))
+                info = FormCodec.parse(try await ble.readText(WM.updInfo))
                 phase = .upgradeMode
                 return
             }
-            info = Form.parse(try await ble.readText(WM.info))
+            info = FormCodec.parse(try await ble.readText(WM.info))
             if let tok = Keychain.token(for: baseName) {
                 ble.clearLines()
                 try await ble.write(WM.auth, "tok=\(tok)")
@@ -88,7 +88,7 @@ final class DeviceSession: ObservableObject {
                 message = "配对码不对或已过期（60 秒），请重新获取"
                 return
             }
-            if let tok = Form.parse(r)["tok"] { Keychain.setToken(tok, for: baseName) }
+            if let tok = FormCodec.parse(r)["tok"] { Keychain.setToken(tok, for: baseName) }
             try await loadSettings()
             phase = .ready
             message = nil
@@ -136,7 +136,7 @@ final class DeviceSession: ObservableObject {
     // MARK: 设置
 
     func loadSettings() async throws {
-        config = Form.parse(try await ble.readText(WM.cfg))
+        config = FormCodec.parse(try await ble.readText(WM.cfg))
         displayRules = try await ble.readText(WM.disp)
     }
 
@@ -147,7 +147,7 @@ final class DeviceSession: ObservableObject {
         defer { busy = false }
         do {
             ble.clearLines()
-            try await ble.write(WM.cfg, Form.encode(changes))
+            try await ble.write(WM.cfg, FormCodec.encode(changes))
             let r = try await statusLine(prefix: "ok")
             if r.contains("reboot=1") { needsReboot = true }
             try await loadSettings()
@@ -208,7 +208,7 @@ final class DeviceSession: ObservableObject {
                 device = dev
                 upgradeStage = "连接升级模式…"
                 try await ble.connect(dev)
-                info = Form.parse(try await ble.readText(WM.updInfo))
+                info = FormCodec.parse(try await ble.readText(WM.updInfo))
                 phase = .upgradeMode
             }
             try await sendPackage(pkg)
