@@ -36,8 +36,6 @@ enum SettingsSpec {
         Opt(v: "5", t: "充电表盘（非凡/TITA）"), Opt(v: "9", t: "电池信息（非凡）"), Opt(v: "7", t: "零百（非凡/TITA）"),
         Opt(v: "10", t: "运动"), Opt(v: "11", t: "音乐频谱"),
     ]
-    static let dbm: [Opt] = [-24, -21, -18, -15, -12, -9, -6, -3, 0, 3, 6, 9, 12, 15, 18, 20]
-        .map { Opt(v: "\($0)", t: "\($0 > 0 ? "+" : "")\($0) dBm") }
     static let notTesla: ([String: String]) -> Bool = { ($0["src"] ?? "0") != "0" }
 
     static let groups: [FieldGroup] = [
@@ -73,11 +71,10 @@ enum SettingsSpec {
             Field(key: "fpsov", title: "显示数据帧率", note: "表盘底部显示 dps / avg / fps", kind: .toggle),
             Field(key: "wpcdbg", title: "无线调试", note: "表盘顶部显示无线供电读数", kind: .toggle),
             Field(key: "demoboot", title: "开机自动演示", kind: .toggle),
-            Field(key: "cpu", title: "CPU 频率",
-                  kind: .seg([Opt(v: "80", t: "80 MHz"), Opt(v: "160", t: "160 MHz"), Opt(v: "240", t: "240 MHz")])),
-            Field(key: "dbm", title: "蓝牙发射功率", kind: .menu(dbm)),
         ]),
     ]
+
+    static let editableKeys = Set(groups.flatMap(\.fields).map(\.key))
 }
 
 struct SettingsView: View {
@@ -160,7 +157,7 @@ struct SettingsView: View {
     }
 
     private func reload() {
-        draft = session.config
+        draft = session.config.filter { SettingsSpec.editableKeys.contains($0.key) }
         rules = session.displayRules
     }
 
