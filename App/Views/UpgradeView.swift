@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 /// 服务器回的检查结果（见 P4适配/server/update_server.py）
 struct UpdateInfo: Decodable {
+    let target: String?
     let update: Bool
     let latest: String?
     let version: String?
@@ -24,6 +25,8 @@ struct UpgradeView: View {
     @State private var picking = false
     @State private var pending: WmfwPackage?
     @State private var pendingName = ""
+    @State private var confirming = false
+    @State private var pendingUID = ""
 
     var body: some View {
         Form {
@@ -113,11 +116,15 @@ struct UpgradeView: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data, .item]) { result in
             loadFile(result)
         }
-        .confirmationDialog(confirmTitle, isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+        .confirmationDialog(confirmTitle, isPresented: $confirming,
                             titleVisibility: .visible) {
             Button("开始升级", role: .destructive) {
                 if let p = pending {
                     pending = nil
+                    guard pendingUID == session.uid else {
+                        session.message = "连接的仪表已改变，请重新选择升级包"
+                        return
+                    }
                     Task { await session.upgrade(p) }
                 }
             }
@@ -132,6 +139,14 @@ struct UpgradeView: View {
         return "把\(what)\(ver)（\(pendingName)）写进仪表？"
     }
 
+    private func fetch<T: Decodable>(_ type: T.Type, from url: URL) async throws -> T {
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        req.timeoutInterval = 12
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try JSONDecoder().decode(type, from: data)
+    }
+
     private func check() async {
         checking = true
         defer { checking = false }
@@ -142,12 +157,24 @@ struct UpgradeView: View {
                         URLQueryItem(name: "hw", value: "p4"),
                         URLQueryItem(name: "target", value: recovery ? "recovery" : "main")]
         do {
-            var req = URLRequest(url: c.url!)
-            req.timeoutInterval = 15
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let u = try JSONDecoder().decode(UpdateInfo.self, from: data)
-            if u.update { available = u } else { checkText = u.latest == nil ? "暂无发布版本" : "没有更新版本" }
+            let target = recovery ? "recovery" : "main"
+            if let u = try? await fetch(UpdateInfo.self, from: c.url!),
+               u.target == target, u.update || u.latest != nil {
+                if u.update { available = u } else { checkText = "没有更新版本" }
+                return
+            }
+            // An empty catalogue or an unavailable server can use the public release mirror.
+            let mirror = URL(string: "https://github.com/ciyahu/wemate-tesla-gauge/releases/latest/download/p4.json")!
+            let releases = try await fetch([String: UpdateInfo].self, from: mirror)
+            guard let u = releases[target], u.target == target, let version = u.version,
+                  u.update, u.url?.hasPrefix("https://github.com/ciyahu/wemate-tesla-gauge/releases/download/") == true
+            else { throw URLError(.badServerResponse) }
+            if versionLess(recovery ? session.recoveryVersion : session.firmwareVersion, version) {
+                available = u
+                checkText = "下载来源为 GitHub Releases"
+            } else {
+                checkText = "没有更新版本"
+            }
         } catch {
             checkText = "检查失败：\(error.localizedDescription)"
         }
@@ -169,7 +196,9 @@ struct UpgradeView: View {
             guard pkg.isRecovery == recovery, let version = u.version, pkg.imageVersion == version
             else { throw WmfwPackage.Bad.target(pkg.target) }
             pendingName = url.lastPathComponent
+            pendingUID = session.uid
             pending = pkg
+            confirming = true
         } catch {
             session.message = "下载失败：\(error.localizedDescription)"
         }
@@ -182,7 +211,9 @@ struct UpgradeView: View {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let pkg = try WmfwPackage(try Data(contentsOf: url))
             pendingName = url.lastPathComponent
+            pendingUID = session.uid
             pending = pkg
+            confirming = true
         } catch {
             session.message = error.localizedDescription
         }
