@@ -39,6 +39,15 @@ final class DeviceSession: ObservableObject {
 
     var firmwareVersion: String { info["ver"] ?? "" }
 
+    var recoveryVersion: String { info["rec"] ?? "" }
+    var uid: String { info["uid"] ?? "" }
+    var hardwareVersion: String { info["rev"].map { "V" + $0 } ?? "—" }
+    var validIdentity: Bool {
+        guard info["hw"] == "p4", let rev = info["rev"], !rev.isEmpty,
+              uid.count == 5, let id = Int(uid), (10001...99999).contains(id) else { return false }
+        return true
+    }
+
     // MARK: 连接与认证
 
     func open(_ dev: FoundDevice) async {
@@ -202,6 +211,9 @@ final class DeviceSession: ObservableObject {
     /// 整个升级：主程序先发 upgrade 等它重启进恢复程序，再传包
     func upgrade(_ pkg: WmfwPackage) async {
         guard !upgrading else { return }
+        guard validIdentity else { message = "无法确认 P4 硬件版本或 UID"; return }
+        let expectedUID = uid
+        let expectedHardware = hardwareVersion
         upgrading = true
         upgradeProgress = 0
         message = nil
@@ -225,8 +237,13 @@ final class DeviceSession: ObservableObject {
                 info = FormCodec.parse(try await ble.readText(WM.updInfo))
                 phase = .upgradeMode
             }
+            guard validIdentity, uid == expectedUID, hardwareVersion == expectedHardware else {
+                ble.disconnect()
+                phase = .failed("升级模式的仪表身份不一致，已停止传输")
+                return
+            }
             try await sendPackage(pkg)
-            upgradeStage = "升级完成，仪表正在重启"
+            upgradeStage = (pkg.isRecovery ? "恢复程序" : "主程序") + "升级完成，仪表正在重启"
             ble.disconnect()
             let v = pkg.imageVersion.map { " \($0)" } ?? ""
             phase = .done("升级完成\(v)，仪表正在重启。\n大约 10 秒后可以重新连接。")

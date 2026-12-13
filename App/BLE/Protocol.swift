@@ -10,7 +10,7 @@ enum WM {
 
     // 主程序：设置服务，广播名 WeMate-XXXX
     static let settingsService = uuid(0x0001)
-    static let info = uuid(0x0002)      // 读：ver=…&hw=p4&mode=main&name=…&src=…&auth=0|1&vin=…
+    static let info = uuid(0x0002)      // 读：hw=p4&rev=…&uid=…&ver=…&rec=…&mode=main&name=…&src=…&auth=0|1&vin=…
     static let cfg = uuid(0x0003)       // 读写（要认证）：key=value&…
     static let cmd = uuid(0x0004)       // 写：pair / upgrade / reboot
     static let status = uuid(0x0005)    // 通知：结果
@@ -20,7 +20,7 @@ enum WM {
 
     // 恢复程序：升级服务，广播名 WeMate-XXXX-UPD
     static let upgradeService = uuid(0x0101)
-    static let updInfo = uuid(0x0102)   // 读：ver=…&hw=p4&mode=upd&name=…&max=…
+    static let updInfo = uuid(0x0102)   // 读：hw=p4&rev=…&uid=…&ver=…&rec=…&mode=upd&name=…&max=…
     static let updCtrl = uuid(0x0103)   // 写 + 通知：begin/end/status → ready/got/check/write/done/err
     static let updData = uuid(0x0104)   // 无回应写：[u32 LE 偏移][数据]
 
@@ -113,6 +113,10 @@ struct WmfwPackage {
         guard len == data.count - 44 else { throw Bad.length }
         let image = data.subdata(in: 44..<data.count)
         guard Data(SHA256.hash(data: image)) == data.subdata(in: 12..<44) else { throw Bad.hash }
+        let project = String(decoding: image[80..<112].prefix { $0 != 0 }, as: UTF8.self)
+        guard project == (target == "WMP4APP3" ? "tita_dashboard" : "wemate_setup") else {
+            throw Bad.target(project)
+        }
         self.data = data
         self.target = target
         // ESP 镜像里 esp_app_desc：镜像偏移 32 处是魔数 32 54 cd ab，版本在 48..<80

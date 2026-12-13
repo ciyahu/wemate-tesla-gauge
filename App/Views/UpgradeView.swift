@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// 服务器回的检查结果（见 P4适配/server/update_server.py）
 struct UpdateInfo: Decodable {
     let update: Bool
+    let latest: String?
     let version: String?
     let url: String?
     let size: Int?
@@ -14,6 +15,8 @@ struct UpdateInfo: Decodable {
 
 struct UpgradeView: View {
     @EnvironmentObject var session: DeviceSession
+    @State private var recovery = false
+    private var busy: Bool { checking || downloading || session.upgrading }
     @State private var checking = false
     @State private var available: UpdateInfo?
     @State private var checkText: String?
@@ -25,7 +28,13 @@ struct UpgradeView: View {
     var body: some View {
         Form {
             Section {
-                InfoRow(title: "当前固件", value: session.firmwareVersion)
+                InfoRow(title: "硬件版本", value: session.hardwareVersion)
+                InfoRow(title: "UID", value: session.uid)
+                InfoRow(title: "主程序", value: session.firmwareVersion.isEmpty ? "未检测到" : session.firmwareVersion)
+                InfoRow(title: "恢复程序", value: session.recoveryVersion.isEmpty ? "未检测到" : session.recoveryVersion)
+                if !session.validIdentity {
+                    Text("无法确认 P4 硬件版本或 UID，升级已停用。").foregroundStyle(.red)
+                }
                 if session.phase == .upgradeMode {
                     Text("仪表处于升级模式，只能升级。5 分钟没人连接会自动回到主程序。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -44,6 +53,16 @@ struct UpgradeView: View {
             }
 
             Section {
+                Picker("升级目标", selection: $recovery) {
+                    Text("主程序").tag(false)
+                    Text("恢复程序").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .disabled(busy)
+                .onChange(of: recovery) { _ in
+                    available = nil
+                    checkText = nil
+                }
                 Button {
                     Task { await check() }
                 } label: {
@@ -53,7 +72,7 @@ struct UpgradeView: View {
                         if checking { ProgressView() }
                     }
                 }
-                .disabled(checking || session.upgrading || session.firmwareVersion.isEmpty)
+                .disabled(busy || !session.validIdentity)
                 if let t = checkText { Text(t).font(.subheadline).foregroundStyle(.secondary) }
                 if let u = available, u.update, let v = u.version {
                     VStack(alignment: .leading, spacing: 6) {
@@ -75,16 +94,16 @@ struct UpgradeView: View {
             } header: {
                 Text("在线升级")
             } footer: {
-                Text("用手机的网络从服务器下载，再经蓝牙传给仪表。只升级主程序，不动 C5。")
+                Text("用手机的网络从服务器下载，再经蓝牙传给仪表。两种硬件共用升级包。更新恢复程序时请保持供电。")
             }
 
             Section {
                 Button("选择 .wmfw 文件…") { picking = true }
-                    .disabled(session.upgrading)
+                    .disabled(busy || !session.validIdentity)
             } header: {
                 Text("从文件升级")
             } footer: {
-                Text("可以是自己编译的固件，只校验文件完整性。")
+                Text("可以是自己编译的固件，校验文件完整性和程序类型。")
             }
 
             if let m = session.message {
@@ -119,15 +138,16 @@ struct UpgradeView: View {
         available = nil
         checkText = nil
         var c = URLComponents(string: WM.serverBase + "/api/p4/check")!
-        c.queryItems = [URLQueryItem(name: "ver", value: session.firmwareVersion),
-                        URLQueryItem(name: "hw", value: session.info["hw"] ?? "p4")]
+        c.queryItems = [URLQueryItem(name: "ver", value: recovery ? session.recoveryVersion : session.firmwareVersion),
+                        URLQueryItem(name: "hw", value: "p4"),
+                        URLQueryItem(name: "target", value: recovery ? "recovery" : "main")]
         do {
             var req = URLRequest(url: c.url!)
             req.timeoutInterval = 15
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
             let u = try JSONDecoder().decode(UpdateInfo.self, from: data)
-            if u.update { available = u } else { checkText = "已经是最新版本" }
+            if u.update { available = u } else { checkText = u.latest == nil ? "暂无发布版本" : "没有更新版本" }
         } catch {
             checkText = "检查失败：\(error.localizedDescription)"
         }
@@ -135,19 +155,22 @@ struct UpgradeView: View {
 
     private func downloadAndUpgrade(_ u: UpdateInfo) async {
         guard let path = u.url, let url = URL(string: path.hasPrefix("http") ? path : WM.serverBase + path) else { return }
+        let uid = session.uid
         downloading = true
+        defer { downloading = false }
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            downloading = false
-            if let s = u.size, s != data.count { throw WmfwPackage.Bad.length }
-            if let h = u.sha256 {
-                let got = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                if got.lowercased() != h.lowercased() { throw WmfwPackage.Bad.hash }
-            }
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  uid == session.uid else { throw URLError(.badServerResponse) }
+            guard let size = u.size, size == data.count else { throw WmfwPackage.Bad.length }
+            let got = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard got == u.sha256?.lowercased() else { throw WmfwPackage.Bad.hash }
             let pkg = try WmfwPackage(data)
-            await session.upgrade(pkg)
+            guard pkg.isRecovery == recovery, let version = u.version, pkg.imageVersion == version
+            else { throw WmfwPackage.Bad.target(pkg.target) }
+            pendingName = url.lastPathComponent
+            pending = pkg
         } catch {
-            downloading = false
             session.message = "下载失败：\(error.localizedDescription)"
         }
     }

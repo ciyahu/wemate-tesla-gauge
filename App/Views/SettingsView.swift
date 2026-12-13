@@ -118,7 +118,10 @@ struct SettingsView: View {
                 }
             }
             Section {
-                InfoRow(title: "固件版本", value: session.firmwareVersion)
+                InfoRow(title: "硬件版本", value: session.hardwareVersion)
+                InfoRow(title: "UID", value: session.uid)
+                InfoRow(title: "主程序", value: session.firmwareVersion.isEmpty ? "未检测到" : session.firmwareVersion)
+                InfoRow(title: "恢复程序", value: session.recoveryVersion.isEmpty ? "未检测到" : session.recoveryVersion)
             }
             if draft["dial"] != nil {
                 DialSettings(values: $draft)
