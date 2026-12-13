@@ -5,10 +5,9 @@ struct Opt: Hashable { let v: String; let t: String }
 
 enum FieldKind {
     case seg([Opt])
-    case menu([Opt])
     case toggle
     case slider(min: Double, max: Double, step: Double, unit: String)
-    case text(max: Int, placeholder: String, upper: Bool, digits: Bool)
+    case text(max: Int, placeholder: String, upper: Bool)
 }
 
 struct Field: Identifiable {
@@ -16,7 +15,7 @@ struct Field: Identifiable {
     let title: String
     var note: String? = nil
     let kind: FieldKind
-    /// 这项在当前草稿下要不要显示（比如密码只有非凡/TITA 才有）
+    /// 这项在当前草稿下要不要显示（比如只有非凡使用密码）
     var visible: ([String: String]) -> Bool = { _ in true }
     var id: String { key }
 }
@@ -39,31 +38,24 @@ enum SettingsSpec {
     static let notTesla: ([String: String]) -> Bool = { ($0["src"] ?? "0") != "0" }
 
     static let groups: [FieldGroup] = [
-        FieldGroup(title: "表盘", icon: "gauge.with.dots.needle.67percent", fields: [
-            Field(key: "dial", title: "表盘样式", note: "各表盘的配置、滚轮切换勾选暂时还在网页设置里改", kind: .menu(dials)),
-        ]),
         FieldGroup(title: "屏幕与亮度", icon: "sun.max", fields: [
             Field(key: "rot", title: "屏幕方向", kind: .seg([Opt(v: "0", t: "0°"), Opt(v: "90", t: "90°"),
                                                           Opt(v: "180", t: "180°"), Opt(v: "270", t: "270°")])),
             Field(key: "bl", title: "固定亮度", kind: .slider(min: 10, max: 100, step: 5, unit: "%")),
-            Field(key: "blmode", title: "自动亮度", note: "跟随车机只有非凡/TITA 能用；定时按车辆时间切换",
-                  kind: .seg([Opt(v: "0", t: "关闭"), Opt(v: "1", t: "定时"), Opt(v: "2", t: "跟随车机")])),
-            Field(key: "sched", title: "定时亮度", note: "格式 07:00=80,19:00=30（时间=亮度%，逗号分隔）",
-                  kind: .text(max: 120, placeholder: "07:00=80,19:00=30", upper: false, digits: false),
-                  visible: { $0["blmode"] == "1" }),
         ]),
         FieldGroup(title: "数据来源与连接", icon: "antenna.radiowaves.left.and.right", fields: [
             Field(key: "src", title: "数据来源", note: "非凡/TITA 不连车、不刷卡；副表模式下这一项不起作用",
                   kind: .seg([Opt(v: "0", t: "原厂直连"), Opt(v: "1", t: "非凡模块"), Opt(v: "2", t: "TITA")])),
             Field(key: "extpwd", title: "非凡密码", note: "4 位，默认 1234",
-                  kind: .text(max: 4, placeholder: "1234", upper: false, digits: true), visible: notTesla),
+                  kind: .text(max: 4, placeholder: "1234", upper: false),
+                  visible: { $0["src"] == "1" }),
             Field(key: "bsmdim", title: "盲区提醒时速度调暗到",
-                  kind: .seg([Opt(v: "40", t: "40%"), Opt(v: "60", t: "60%"), Opt(v: "80", t: "80%"), Opt(v: "0", t: "关闭")]),
-                  visible: notTesla),
+                  kind: .seg([Opt(v: "40", t: "40%"), Opt(v: "60", t: "60%"), Opt(v: "80", t: "80%"), Opt(v: "0", t: "不调暗")]),
+                  visible: { notTesla($0) && Int($0["bsmm"] ?? "1") != 0 }),
         ]),
         FieldGroup(title: "车辆与主副表", icon: "car", fields: [
             Field(key: "vin", title: "车辆识别码 VIN", note: "改 VIN 要重新在车上刷卡配对；主副表也靠 VIN 配对",
-                  kind: .text(max: 17, placeholder: "17 位", upper: true, digits: false)),
+                  kind: .text(max: 17, placeholder: "17 位", upper: true)),
             Field(key: "role", title: "主副表模式", note: "主副表填相同 VIN 自动匹配；副表只接收主表，不连车、不刷卡",
                   kind: .seg([Opt(v: "0", t: "独立"), Opt(v: "1", t: "主表"), Opt(v: "2", t: "副表")])),
         ]),
@@ -74,18 +66,41 @@ enum SettingsSpec {
         ]),
     ]
 
-    static let editableKeys = Set(groups.flatMap(\.fields).map(\.key))
+    static let editableKeys = Set(groups.flatMap(\.fields).map(\.key)).union([
+        "dial", "dialen", "ringd", "ringc", "ringp", "cmpm", "bpst", "bsmm",
+        "blmode", "sched", "extdev1", "extdev2",
+    ])
 }
 
 struct SettingsView: View {
     @EnvironmentObject var session: DeviceSession
     @State private var draft: [String: String] = [:]
-    @State private var rules = ""
-    @State private var showRules = false
+    @State private var schedule: [BrightnessSlot] = []
+    @State private var display: DisplayRules?
+
+    private var externalKey: String { "extdev\(draft["src"] ?? "0")" }
+    private var timedBrightness: Bool { draft["blmode"] == "1" && draft["sched"] != nil }
+    private var scheduleValid: Bool {
+        !timedBrightness || Set(schedule.map(\.minute)).count == schedule.count
+    }
+    private var displayChange: String? {
+        guard let text = display?.encoded, text != DisplayRules(session.displayRules)?.encoded else { return nil }
+        return text
+    }
+    private var canSave: Bool {
+        scheduleValid && (display == nil || display?.encoded != nil) && !session.busy
+    }
 
     private var changes: [(String, String)] {
-        draft.keys.sorted().compactMap { k in
-            let v = draft[k] ?? ""
+        var values = draft
+        if timedBrightness {
+            values["sched"] = BrightnessSlot.encode(schedule)
+        }
+        if values.contains(where: { $0.value != session.config[$0.key] }) {
+            DialSettings.includeCurrentInRotation(&values)
+        }
+        return values.keys.sorted().compactMap { k in
+            let v = values[k] ?? ""
             return v != (session.config[k] ?? "") ? (k, v) : nil
         }
     }
@@ -105,64 +120,115 @@ struct SettingsView: View {
             Section {
                 InfoRow(title: "固件版本", value: session.firmwareVersion)
             }
+            if draft["dial"] != nil {
+                DialSettings(values: $draft)
+            }
             ForEach(SettingsSpec.groups) { g in
                 let fields = g.fields.filter { session.config[$0.key] != nil && $0.visible(draft) }
-                if !fields.isEmpty {
+                let brightness = fields.contains { $0.key == "bl" } && draft["blmode"] != nil
+                let external = fields.contains { $0.key == "src" } && SettingsSpec.notTesla(draft)
+                if !fields.isEmpty || brightness || external {
                     Section {
                         ForEach(fields) { f in FieldRow(field: f, value: binding(f.key)) }
+                        if brightness {
+                            Picker("自动亮度", selection: binding("blmode")) {
+                                Text("关闭").tag("0")
+                                Text("定时").tag("1")
+                                if SettingsSpec.notTesla(draft) || draft["blmode"] == "2" {
+                                    Text("跟随车机").tag("2")
+                                }
+                            }
+                            if timedBrightness {
+                                BrightnessScheduleRows(slots: $schedule)
+                            }
+                        }
+                        if external { externalDevicePicker }
                     } header: {
                         Label(g.title, systemImage: g.icon)
                     }
                 }
             }
-            Section {
-                DisclosureGroup("显示规则（高级）", isExpanded: $showRules) {
-                    TextEditor(text: $rules)
-                        .font(.system(.footnote, design: .monospaced))
-                        .frame(minHeight: 90)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Button("保存显示规则") { Task { await session.saveDisplayRules(rules) } }
-                        .disabled(rules == session.displayRules || session.busy)
-                }
-            } footer: {
-                Text("显示规则是网页设置里的 display 字段原文（开机扫表、快速上电、速度数字颜色等）。不清楚就别改。")
-            }
+            DisplaySettings(draft: $display)
             if let m = session.message {
                 Section { Text(m).foregroundStyle(.secondary) }
             }
         }
+        .disabled(session.busy)
         .safeAreaInset(edge: .bottom) {
+            let pending = changes
+            let rules = displayChange
             Button {
-                Task { await session.save(changes: changes) }
+                Task { await session.save(changes: pending, display: rules) }
             } label: {
                 HStack {
                     if session.busy { ProgressView().tint(.white) }
-                    Text(changes.isEmpty ? "没有改动" : "保存 \(changes.count) 项改动")
+                    Text("保存设置")
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(changes.isEmpty || session.busy)
+            .disabled((pending.isEmpty && rules == nil) || !canSave)
             .padding()
             .background(.ultraThinMaterial)
         }
-        .onAppear { reload() }
+        .onAppear {
+            reload()
+            display = DisplayRules(session.displayRules)
+        }
         .onChange(of: session.config) { _ in reload() }
-        .onChange(of: session.displayRules) { v in rules = v }
+        .onChange(of: session.displayRules) { display = DisplayRules($0) }
         .refreshable {
+            guard !session.busy else { return }
+            session.busy = true
+            defer { session.busy = false }
             do { try await session.loadSettings() } catch { session.message = error.localizedDescription }
         }
     }
 
     private func reload() {
         draft = session.config.filter { SettingsSpec.editableKeys.contains($0.key) }
-        rules = session.displayRules
+        schedule = BrightnessSlot.decode(draft["sched"] ?? "")
+    }
+
+    @ViewBuilder
+    private var externalDevicePicker: some View {
+        if let selected = draft[externalKey] {
+            let devices = session.externalDevices.filter { $0.source == draft["src"] }
+            Picker("外接设备", selection: binding(externalKey)) {
+                Text("自动选择").tag("auto")
+                if selected != "auto", !devices.contains(where: { $0.address == selected }) {
+                    Text("已记住 · \(selected)").tag(selected)
+                }
+                ForEach(devices) { device in
+                    Text(device.label).tag(device.address)
+                }
+            }
+            Text("列表来自仪表上次运行时的蓝牙扫描。").font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text(session.ble.supports(WM.externalDevices)
+                 ? "设备列表暂未读到，可下拉刷新"
+                 : "可在仪表的 Wi‑Fi 设置中选择外接设备")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private func binding(_ key: String) -> Binding<String> {
-        Binding(get: { draft[key] ?? "" }, set: { draft[key] = $0 })
+        Binding(get: { draft[key] ?? "" }, set: { value in
+            var updated = draft
+            let oldValue = updated[key]
+            updated[key] = value
+            if key == "src", value != oldValue {
+                DialSettings.adjustForSource(&updated)
+                if value == "0", updated["blmode"] == "2" {
+                    updated["blmode"] = schedule.isEmpty ? "0" : "1"
+                }
+            }
+            if key == "blmode", value == "1", value != oldValue, schedule.isEmpty, updated["sched"] != nil {
+                schedule = BrightnessSlot.defaults
+            }
+            draft = updated
+        })
     }
 }
 
@@ -194,11 +260,6 @@ struct FieldRow: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-            case .menu(let opts):
-                Picker(field.title, selection: $value) {
-                    ForEach(opts, id: \.self) { Text($0.t).tag($0.v) }
-                    if !opts.contains(where: { $0.v == value }) { Text(value).tag(value) }
-                }
             case let .slider(lo, hi, step, unit):
                 HStack {
                     Text(field.title)
@@ -208,17 +269,19 @@ struct FieldRow: View {
                 Slider(value: Binding(get: { Double(value) ?? lo },
                                       set: { value = String(Int(($0 / step).rounded() * step)) }),
                        in: lo...hi, step: step)
-            case let .text(maxLen, placeholder, upper, digits):
+            case let .text(maxLen, placeholder, upper):
                 HStack {
                     Text(field.title)
                     Spacer(minLength: 12)
                     TextField(placeholder, text: Binding(get: { value }, set: { v in
-                        var s = upper ? v.uppercased() : v
-                        if digits { s = s.filter(\.isNumber) }
-                        value = String(s.prefix(maxLen))
+                        let text = upper ? v.uppercased() : v
+                        let bytes = text.utf8.filter {
+                            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                        }
+                        value = String(decoding: bytes.prefix(maxLen), as: UTF8.self)
                     }))
                     .multilineTextAlignment(.trailing)
-                    .keyboardType(digits ? .numberPad : .asciiCapable)
+                    .keyboardType(.asciiCapable)
                     .textInputAutocapitalization(upper ? .characters : .never)
                     .autocorrectionDisabled()
                     .font(.system(.body, design: .monospaced))

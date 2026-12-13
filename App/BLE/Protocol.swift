@@ -16,6 +16,7 @@ enum WM {
     static let status = uuid(0x0005)    // 通知：结果
     static let auth = uuid(0x0006)      // 写：pin=123456 或 tok=<32 位十六进制>
     static let disp = uuid(0x0007)      // 读写（要认证）：显示规则原文
+    static let externalDevices = uuid(0x0008) // 读（要认证，可选）：外接设备
 
     // 恢复程序：升级服务，广播名 WeMate-XXXX-UPD
     static let upgradeService = uuid(0x0101)
@@ -24,6 +25,39 @@ enum WM {
     static let updData = uuid(0x0104)   // 无回应写：[u32 LE 偏移][数据]
 
     static let serverBase = "http://129.150.57.132"
+}
+
+struct ExternalDevice: Identifiable {
+    let source: String
+    let address: String
+    let rssi: Int
+    let name: String
+
+    var id: String { "\(source)/\(address)" }
+    var label: String {
+        if name.isEmpty { return "\(address) · \(rssi) dBm" }
+        return "\(name) · \(address) · \(rssi) dBm"
+    }
+
+    static func decode(_ text: String) -> (selections: [String: String], devices: [Self]) {
+        var selections: [String: String] = [:]
+        var devices: [Self] = []
+        var seen: Set<String> = []
+        for row in text.split(separator: "\n") {
+            let columns = row.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false)
+            guard columns.count >= 3, ["1", "2"].contains(columns[1]), !columns[2].isEmpty else { continue }
+            let source = String(columns[1])
+            let address = String(columns[2])
+            if columns[0] == "S", columns.count == 3 {
+                selections["extdev\(source)"] = address
+            } else if columns[0] == "D", columns.count == 5, let rssi = Int(columns[3]) {
+                let device = Self(source: source, address: address, rssi: rssi,
+                                  name: columns[4].trimmingCharacters(in: .whitespaces))
+                if seen.insert(device.id).inserted { devices.append(device) }
+            }
+        }
+        return (selections, devices)
+    }
 }
 
 /// application/x-www-form-urlencoded，值按 URL 编码；和固件网页表单同一套字段

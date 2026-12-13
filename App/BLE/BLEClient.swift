@@ -142,6 +142,7 @@ final class BLEClient: NSObject, ObservableObject {
     }
 
     var isConnected: Bool { current?.state == .connected }
+    func supports(_ uuid: CBUUID) -> Bool { chars[uuid] != nil }
 
     // MARK: 读写
 

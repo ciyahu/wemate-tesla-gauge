@@ -17,6 +17,7 @@ final class DeviceSession: ObservableObject {
     @Published var info: [String: String] = [:]
     @Published var config: [String: String] = [:]
     @Published var displayRules = ""
+    @Published private(set) var externalDevices: [ExternalDevice] = []
     @Published var busy = false
     @Published var message: String?
     @Published var needsReboot = false
@@ -103,6 +104,8 @@ final class DeviceSession: ObservableObject {
         device = nil
         info = [:]
         config = [:]
+        displayRules = ""
+        externalDevices = []
     }
 
     /// 等一条以 prefix 开头的通知；途中出现 err= 就当失败
@@ -136,38 +139,49 @@ final class DeviceSession: ObservableObject {
     // MARK: 设置
 
     func loadSettings() async throws {
-        config = FormCodec.parse(try await ble.readText(WM.cfg))
-        displayRules = try await ble.readText(WM.disp)
+        var values = FormCodec.parse(try await ble.readText(WM.cfg))
+        let rules = ble.supports(WM.disp) ? try await ble.readText(WM.disp) : ""
+        var devices: [ExternalDevice] = []
+        if ble.supports(WM.externalDevices), let text = try? await ble.readText(WM.externalDevices) {
+            let result = ExternalDevice.decode(text)
+            values.merge(result.selections) { _, saved in saved }
+            devices = result.devices
+        }
+        guard ble.isConnected else { throw BLEError.disconnected }
+        externalDevices = devices
+        config = values
+        displayRules = rules
     }
 
-    /// 只发改了的项
-    func save(changes: [(String, String)]) async {
-        guard !changes.isEmpty else { message = "没有改动"; return }
+    /// 只发改了的项。通用设置和显示规则用两个特征分别保存。
+    func save(changes: [(String, String)], display: String?) async {
+        guard !busy, !changes.isEmpty || display != nil else { return }
         busy = true
         defer { busy = false }
+        var configSaved = false
         do {
-            ble.clearLines()
-            try await ble.write(WM.cfg, FormCodec.encode(changes))
-            let r = try await statusLine(prefix: "ok")
-            if r.contains("reboot=1") { needsReboot = true }
-            try await loadSettings()
+            if !changes.isEmpty {
+                ble.clearLines()
+                try await ble.write(WM.cfg, FormCodec.encode(changes))
+                let result = try await statusLine(prefix: "ok")
+                configSaved = true
+                // 固件在重启时把这些表盘配置加载到滚轮切换状态。
+                let dialVariantKeys: Set<String> = ["ringd", "ringc", "ringp", "cmpm", "bpst"]
+                if result.contains("reboot=1") || changes.contains(where: { dialVariantKeys.contains($0.0) }) {
+                    needsReboot = true
+                }
+                try await loadSettings()
+            }
+            if let display {
+                ble.clearLines()
+                try await ble.write(WM.disp, display)
+                _ = try await statusLine(prefix: "ok")
+                displayRules = try await ble.readText(WM.disp)
+            }
             message = needsReboot ? "已保存，部分设置重启后生效" : "已保存"
         } catch {
-            message = error.localizedDescription
-        }
-    }
-
-    func saveDisplayRules(_ text: String) async {
-        busy = true
-        defer { busy = false }
-        do {
-            ble.clearLines()
-            try await ble.write(WM.disp, text)
-            _ = try await statusLine(prefix: "ok")
-            displayRules = try await ble.readText(WM.disp)
-            message = "显示规则已保存"
-        } catch {
-            message = error.localizedDescription
+            let detail = error.localizedDescription
+            message = configSaved ? "通用设置已保存，后续操作失败。\(detail)" : detail
         }
     }
 
