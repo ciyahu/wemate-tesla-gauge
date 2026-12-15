@@ -31,7 +31,7 @@ enum SettingsSpec {
     /// 固件里表盘编号和名称；顺序是滚轮、设置页里的顺序
     static let dials: [Opt] = [
         Opt(v: "1", t: "纯数字"), Opt(v: "0", t: "复合"), Opt(v: "4", t: "纯功率"), Opt(v: "8", t: "机械表"),
-        Opt(v: "3", t: "纯时间"), Opt(v: "6", t: "胎压（非凡）"), Opt(v: "2", t: "全模拟"),
+        Opt(v: "3", t: "纯时间"), Opt(v: "6", t: "胎压（非凡）"), Opt(v: "2", t: "Audi"),
         Opt(v: "5", t: "充电表盘（非凡/TITA）"), Opt(v: "9", t: "电池信息（非凡）"), Opt(v: "7", t: "零百（非凡/TITA）"),
         Opt(v: "10", t: "运动"), Opt(v: "11", t: "音乐频谱"),
     ]
@@ -49,6 +49,9 @@ enum SettingsSpec {
             Field(key: "extpwd", title: "非凡密码", note: "4 位，默认 1234",
                   kind: .text(max: 4, placeholder: "1234", upper: false),
                   visible: { $0["src"] == "1" }),
+            Field(key: "sportauto", title: "自动切换运动表盘",
+                  note: "运动模式持续 0.5 秒后切入，关闭满 1 秒后返回。手动选择的运动表盘不受影响。",
+                  kind: .toggle, visible: { notTesla($0) && $0["role"] != "2" }),
             Field(key: "bsmdim", title: "盲区提醒时速度调暗到",
                   kind: .seg([Opt(v: "40", t: "40%"), Opt(v: "60", t: "60%"), Opt(v: "80", t: "80%"), Opt(v: "0", t: "不调暗")]),
                   visible: { notTesla($0) && Int($0["bsmm"] ?? "1") != 0 }),
