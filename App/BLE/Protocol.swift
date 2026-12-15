@@ -24,7 +24,7 @@ enum WM {
     static let updCtrl = uuid(0x0103)   // 写 + 通知：begin/end/status → ready/got/check/write/done/err
     static let updData = uuid(0x0104)   // 无回应写：[u32 LE 偏移][数据]
 
-    static let serverBase = "http://129.150.57.132"
+    static let serverBase = "http://118.89.135.206:38489"
 }
 
 struct ExternalDevice: Identifiable {
