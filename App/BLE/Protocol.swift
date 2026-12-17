@@ -110,7 +110,9 @@ struct WmfwPackage {
         let target = String(bytes: b[0..<8], encoding: .ascii) ?? "?"
         guard target == "WMP4APP3" || target == "WMP4REC3" else { throw Bad.target(target) }
         let len = Int(b[8]) | Int(b[9]) << 8 | Int(b[10]) << 16 | Int(b[11]) << 24
-        guard len == data.count - 44 else { throw Bad.length }
+        guard len == data.count - 44, len <= (target == "WMP4APP3" ? 8 : 2) * 1024 * 1024 else { throw Bad.length }
+        guard b[44] == 0xe9, b[56] == 18, b[57] == 0,
+              Array(b[76..<80]) == [0x32, 0x54, 0xcd, 0xab] else { throw Bad.target(target) }
         let image = data.subdata(in: 44..<data.count)
         guard Data(SHA256.hash(data: image)) == data.subdata(in: 12..<44) else { throw Bad.hash }
         let project = String(decoding: image[80..<112].prefix { $0 != 0 }, as: UTF8.self)

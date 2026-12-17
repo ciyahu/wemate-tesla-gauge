@@ -1,6 +1,7 @@
 import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 /// 服务器回的检查结果（见 P4适配/server/update_server.py）
 struct UpdateInfo: Decodable {
@@ -23,6 +24,10 @@ struct UpgradeView: View {
     @State private var checkText: String?
     @State private var downloading = false
     @State private var picking = false
+    @State private var localBoot = false
+    @State private var pickerUID = ""
+    @State private var fileError: String?
+    @State private var localReady = false
     @State private var pending: WmfwPackage?
     @State private var pendingName = ""
     @State private var confirming = false
@@ -93,34 +98,57 @@ struct UpgradeView: View {
             }
 
             Section {
-                Button("选择 .wmfw 文件…") { picking = true }
+                ForEach([false, true], id: \.self) { isBoot in
+                    Button(isBoot ? "选择 Boot 文件…" : "选择固件文件…") {
+                        localBoot = isBoot
+                        pickerUID = session.uid
+                        fileError = nil
+                        localReady = false
+                        pending = nil
+                        picking = true
+                    }
                     .disabled(busy || !session.validIdentity)
+                }
+                if let error = fileError {
+                    Text(error).foregroundStyle(.red)
+                }
+                if localReady, let pkg = pending {
+                    Text(pendingName).font(.subheadline)
+                    Button("升级\(pkg.isRecovery ? " Boot " : "固件 ")\(pkg.imageVersion ?? "")") {
+                        confirming = true
+                    }
+                    .disabled(busy || !session.validIdentity)
+                }
             } header: {
-                Text("从文件升级")
+                Text("手动升级")
             } footer: {
-                Text("可以是自己编译的固件，校验文件完整性和程序类型。")
+                Text("请先解压 RAR，将 .wmfw 文件保存到“文件”App。固件选 firmware，Boot 选 boot。校验通过后再确认升级。")
             }
 
             if let m = session.message {
                 Section { Text(m) }
             }
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.data, .item]) { result in
-            loadFile(result)
+        .sheet(isPresented: $picking) {
+            PackagePicker { url in
+                if let url { loadFile(url) }
+                picking = false
+            }
         }
         .confirmationDialog(confirmTitle, isPresented: $confirming,
                             titleVisibility: .visible) {
             Button("开始升级", role: .destructive) {
                 if let p = pending {
                     pending = nil
-                    guard pendingUID == session.uid else {
+                    localReady = false
+                    guard session.validIdentity, pendingUID == session.uid else {
                         session.message = "连接的仪表已改变，请重新选择升级包"
                         return
                     }
                     Task { await session.upgrade(p) }
                 }
             }
-            Button("取消", role: .cancel) { pending = nil }
+            Button("取消", role: .cancel) { if !localReady { pending = nil } }
         }
     }
 
@@ -189,6 +217,8 @@ struct UpgradeView: View {
             let pkg = try WmfwPackage(data)
             guard pkg.isRecovery == recovery, let version = u.version, pkg.imageVersion == version
             else { throw WmfwPackage.Bad.target(pkg.target) }
+            localReady = false
+            fileError = nil
             pendingName = url.lastPathComponent
             pendingUID = session.uid
             pending = pkg
@@ -198,18 +228,56 @@ struct UpgradeView: View {
         }
     }
 
-    private func loadFile(_ result: Result<URL, Error>) {
-        do {
-            let url = try result.get()
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let pkg = try WmfwPackage(try Data(contentsOf: url))
-            pendingName = url.lastPathComponent
-            pendingUID = session.uid
-            pending = pkg
-            confirming = true
-        } catch {
-            session.message = error.localizedDescription
+    // Read the imported copy before the picker releases it. Keep confirmation
+    // user-initiated so it never races the picker dismissal.
+    private func loadFile(_ url: URL) {
+        guard session.validIdentity, pickerUID == session.uid else {
+            fileError = "连接的仪表已改变，请重新选择升级包。"
+            return
         }
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let limit = 8 * 1024 * 1024 + 44
+            let data = try file.read(upToCount: limit + 1) ?? Data()
+            guard data.count <= limit else { throw WmfwPackage.Bad.length }
+            let pkg = try WmfwPackage(data)
+            guard pkg.isRecovery == localBoot else {
+                fileError = localBoot ? "选到了固件，请选择 Boot 升级包。" : "选到了 Boot，请选择固件升级包。"
+                return
+            }
+            pendingName = url.lastPathComponent
+            pendingUID = pickerUID
+            pending = pkg
+            localReady = true
+        } catch {
+            fileError = "无法导入：\(error.localizedDescription)。请先解压，再选择 .wmfw 文件。"
+        }
+    }
+}
+
+private struct PackagePicker: UIViewControllerRepresentable {
+    let finished: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finished) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // Some cloud providers expose wmfw as generic data. Verify the bytes
+        // instead of depending on the provider's filename or type metadata.
+        let type = UTType(exportedAs: "local.wemate.wmfw", conformingTo: .data)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [type, .data], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let finish: (URL?) -> Void
+        init(_ finish: @escaping (URL?) -> Void) { self.finish = finish }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            finish(urls.first)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
     }
 }
