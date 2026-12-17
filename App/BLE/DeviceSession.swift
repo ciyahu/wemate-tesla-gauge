@@ -7,8 +7,8 @@ final class DeviceSession: ObservableObject {
         case idle
         case connecting
         case needPin          // 表上已显示配对码，等用户输入
-        case ready            // 主程序，已认证
-        case upgradeMode      // 恢复程序（WeMate-XXXX-UPD），只能升级
+        case ready            // 固件，已认证
+        case upgradeMode      // Boot（WeMate-XXXX-UPD），只能升级
         case failed(String)
         case done(String)     // 升级完成，表在重启
     }
@@ -135,7 +135,7 @@ final class DeviceSession: ObservableObject {
         case "busy": return "仪表忙，请稍后再试"
         case "nvs": return "仪表保存失败（存储写不进去）"
         case "display": return "显示规则格式不对"
-        case "recovery": return "仪表里没有可用的恢复程序，不能蓝牙升级"
+        case "recovery": return "仪表里没有可用的Boot，不能蓝牙升级"
         case "size": return "升级包大小不对"
         case "sha": return "传输校验失败，请重试"
         case "target": return "不是这台仪表的固件"
@@ -208,7 +208,7 @@ final class DeviceSession: ObservableObject {
 
     // MARK: 升级
 
-    /// 整个升级：主程序先发 upgrade 等它重启进恢复程序，再传包
+    /// 整个升级：固件先发 upgrade 等它重启进Boot，再传包
     func upgrade(_ pkg: WmfwPackage) async {
         guard !upgrading else { return }
         guard validIdentity else { message = "无法确认 P4 硬件版本或 UID"; return }
@@ -243,7 +243,7 @@ final class DeviceSession: ObservableObject {
                 return
             }
             try await sendPackage(pkg)
-            upgradeStage = (pkg.isRecovery ? "恢复程序" : "主程序") + "升级完成，仪表正在重启"
+            upgradeStage = (pkg.isRecovery ? "Boot" : "固件") + "升级完成，重启后请重新连接，再检查另一项"
             ble.disconnect()
             let v = pkg.imageVersion.map { " \($0)" } ?? ""
             phase = .done("升级完成\(v)，仪表正在重启。\n大约 10 秒后可以重新连接。")
