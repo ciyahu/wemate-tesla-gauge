@@ -40,11 +40,15 @@ struct DeviceView: View {
                     Picker("", selection: $tab) {
                         Text("设置").tag(0)
                         Text("升级").tag(1)
+                        Text("日志").tag(2)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal)
                     .padding(.bottom, 6)
-                    if tab == 0 { SettingsView() } else { UpgradeView() }
+                    .disabled(session.busy || session.upgrading)
+                    if tab == 0 { SettingsView() }
+                    else if tab == 1 { UpgradeView() }
+                    else { DisconnectLogView() }
                 }
             case .upgradeMode:
                 UpgradeView()

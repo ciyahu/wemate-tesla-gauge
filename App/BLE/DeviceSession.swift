@@ -140,12 +140,30 @@ final class DeviceSession: ObservableObject {
         case "sha": return "传输校验失败，请重试"
         case "target": return "不是这台仪表的固件"
         case "flash": return "写入失败，请重试"
+        case "logs": return "仪表无法读取断连记录"
         case "cmd": return "仪表固件不认识这条指令"
         default: return why
         }
     }
 
     // MARK: 设置
+
+    func readDisconnectLogs() async throws -> String {
+        guard phase == .ready, !busy else { throw BLEError.device("仪表正忙或未连接") }
+        guard ble.supports(WM.disconnectLogs) else {
+            throw BLEError.device("请先更新仪表固件至 0.48.23 或更新版本")
+        }
+        busy = true
+        defer { busy = false }
+        let title = "WeMate 原厂蓝牙断连日志\nUID \(uid)  固件 \(firmwareVersion)\n"
+        ble.clearLines()
+        try await ble.write(WM.cmd, "logs")
+        guard try await statusLine(prefix: "logs=") == "logs=ready" else {
+            throw BLEError.device("仪表未准备好日志")
+        }
+        let snapshot = try await ble.readText(WM.disconnectLogs)
+        return title + (try DisconnectLogs.decode(snapshot))
+    }
 
     func loadSettings() async throws {
         var values = FormCodec.parse(try await ble.readText(WM.cfg))

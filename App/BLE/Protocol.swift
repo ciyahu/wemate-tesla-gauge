@@ -17,6 +17,7 @@ enum WM {
     static let auth = uuid(0x0006)      // 写：pin=123456 或 tok=<32 位十六进制>
     static let disp = uuid(0x0007)      // 读写（要认证）：显示规则原文
     static let externalDevices = uuid(0x0008) // 读（要认证，可选）：外接设备
+    static let disconnectLogs = uuid(0x0009) // 读（要认证）：logs 命令准备的快照
 
     // 恢复程序：升级服务，广播名 WeMate-XXXX-UPD
     static let upgradeService = uuid(0x0101)
