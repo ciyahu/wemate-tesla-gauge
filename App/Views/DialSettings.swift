@@ -24,7 +24,7 @@ struct DialSettings: View {
 
     var body: some View {
         Section {
-            Picker("表盘样式", selection: Binding(
+            Picker("默认表盘", selection: Binding(
                 get: { current },
                 set: { next in
                     var updated = values
@@ -40,9 +40,19 @@ struct DialSettings: View {
                     Text("当前表盘（编号 \(current)）").tag(current)
                 }
             }
+            if values["home"] != nil {
+                Picker("设为主表盘", selection: Binding(
+                    get: { Int(values["home"] ?? "") ?? current },
+                    set: { values["home"] = String($0) }
+                )) {
+                    ForEach(availableDials, id: \.v) { dial in
+                        Text(dial.t).tag(Int(dial.v) ?? 0)
+                    }
+                }
+            }
             let options = Self.allowedVariants(current, source: source)
             if Self.hasVariantSettings(current, in: values), options.count > 1 {
-                Picker("表盘配置", selection: Binding(
+                Picker("表盘样式", selection: Binding(
                     get: { Self.variant(current, in: values) },
                     set: { next in
                         var updated = values
@@ -62,7 +72,7 @@ struct DialSettings: View {
                 Toggle("此表盘显示盲区提醒", isOn: flag("bsmm", bit: current))
             }
             if values["dialen"] != nil {
-                Button("选择滚轮切换表盘") { showRotation = true }
+                Button("参与切换的表盘（滚轮与按键共用）") { showRotation = true }
                     .sheet(isPresented: $showRotation) {
                         NavigationStack {
                             Form {
@@ -72,10 +82,10 @@ struct DialSettings: View {
                                 Section {
                                     Button("勾选所有可用组合") { selectAll() }
                                 } footer: {
-                                    Text("当前表盘及配置会保留在滚轮切换列表里。")
+                                    Text("未勾选的表盘与样式，方向盘滚轮和仪表按键切换均跳过。")
                                 }
                             }
-                            .navigationTitle("滚轮切换")
+                            .navigationTitle("参与切换的表盘")
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbar {
                                 ToolbarItem(placement: .confirmationAction) {

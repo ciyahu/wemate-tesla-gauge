@@ -46,7 +46,7 @@ struct DisplayRules {
         let suffix = bands.sorted { $0.key < $1.key }.map {
             ",\($0.key)=\(String(format: "%06X", $0.value))"
         }.joined()
-        return "\(sweep ? 1 : 0);\(powerCycles);\(String(format: "%06X", baseColor))\(suffix)"
+        return "\(sweep ? 1 : 0);0;\(String(format: "%06X", baseColor))\(suffix)"
     }
 
     private static func threshold(_ text: String) -> Int? {
@@ -71,11 +71,6 @@ struct DisplaySettings: View {
             if let rules = Binding($draft) {
                 Section {
                     Toggle("开机扫表", isOn: rules.sweep)
-                    Picker("快速通断电进入 Wi‑Fi 设置", selection: rules.powerCycles) {
-                        Text("关闭").tag("0")
-                        Text("连续 2 次").tag("2")
-                        Text("连续 3 次").tag("3")
-                    }
                 } header: {
                     Label("显示与开机", systemImage: "display")
                 }

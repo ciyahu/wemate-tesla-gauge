@@ -37,42 +37,56 @@ enum SettingsSpec {
     ]
     static let notTesla: ([String: String]) -> Bool = { ($0["src"] ?? "0") != "0" }
 
+    static let volumes: [Opt] = [
+        Opt(v: "0", t: "关"), Opt(v: "1", t: "1 档"), Opt(v: "2", t: "2 档"),
+        Opt(v: "3", t: "3 档"), Opt(v: "4", t: "4 档"), Opt(v: "5", t: "5 档"),
+    ]
+    static let temps: [Opt] = [
+        Opt(v: "-5", t: "暖 5"), Opt(v: "-4", t: "暖 4"), Opt(v: "-3", t: "暖 3"),
+        Opt(v: "-2", t: "暖 2"), Opt(v: "-1", t: "暖 1"), Opt(v: "0", t: "标准"),
+        Opt(v: "1", t: "冷 1"), Opt(v: "2", t: "冷 2"), Opt(v: "3", t: "冷 3"),
+        Opt(v: "4", t: "冷 4"), Opt(v: "5", t: "冷 5"),
+    ]
+
     static let groups: [FieldGroup] = [
-        FieldGroup(title: "屏幕与亮度", icon: "sun.max", fields: [
-            Field(key: "rot", title: "屏幕方向", kind: .seg([Opt(v: "0", t: "0°"), Opt(v: "90", t: "90°"),
-                                                          Opt(v: "180", t: "180°"), Opt(v: "270", t: "270°")])),
-            Field(key: "bl", title: "固定亮度", kind: .slider(min: 10, max: 100, step: 5, unit: "%")),
-        ]),
-        FieldGroup(title: "数据来源与连接", icon: "antenna.radiowaves.left.and.right", fields: [
+        FieldGroup(title: "车辆与连接", icon: "car", fields: [
             Field(key: "src", title: "数据来源", note: "非凡/TITA 不连车、不刷卡；副表模式下这一项不起作用",
-                  kind: .seg([Opt(v: "0", t: "原厂直连"), Opt(v: "1", t: "非凡模块"), Opt(v: "2", t: "TITA")])),
+                  kind: .seg([Opt(v: "0", t: "原厂蓝牙"), Opt(v: "1", t: "非凡模块"), Opt(v: "2", t: "TITA")])),
+            Field(key: "role", title: "主副表模式", note: "主副表填相同 VIN 自动匹配；副表只接收主表，不连车、不刷卡",
+                  kind: .seg([Opt(v: "0", t: "独立"), Opt(v: "1", t: "主表"), Opt(v: "2", t: "副表")])),
+            Field(key: "vin", title: "车辆 VIN", note: "改 VIN 要重新在车上刷卡配对；主副表也靠 VIN 配对",
+                  kind: .text(max: 17, placeholder: "17 位", upper: true)),
             Field(key: "extpwd", title: "非凡密码", note: "4 位，默认 1234",
                   kind: .text(max: 4, placeholder: "1234", upper: false),
                   visible: { $0["src"] == "1" }),
+        ]),
+        FieldGroup(title: "屏幕与声音", icon: "sun.max", fields: [
+            Field(key: "rot", title: "屏幕方向", kind: .seg([Opt(v: "0", t: "0°"), Opt(v: "90", t: "90°"),
+                                                          Opt(v: "180", t: "180°"), Opt(v: "270", t: "270°")])),
+            Field(key: "bl", title: "固定亮度", kind: .slider(min: 10, max: 100, step: 5, unit: "%")),
             Field(key: "sportauto", title: "自动切换运动表盘",
                   note: "运动模式持续 0.5 秒后切入，关闭满 1 秒后返回。手动选择的运动表盘不受影响。",
                   kind: .toggle, visible: { notTesla($0) && $0["role"] != "2" }),
-            Field(key: "bsmdim", title: "盲区提醒时速度调暗到",
+            Field(key: "bsmdim", title: "盲区提醒调暗",
                   kind: .seg([Opt(v: "40", t: "40%"), Opt(v: "60", t: "60%"), Opt(v: "80", t: "80%"), Opt(v: "0", t: "不调暗")]),
                   visible: { notTesla($0) && Int($0["bsmm"] ?? "1") != 0 }),
-        ]),
-        FieldGroup(title: "车辆与主副表", icon: "car", fields: [
-            Field(key: "vin", title: "车辆识别码 VIN", note: "改 VIN 要重新在车上刷卡配对；主副表也靠 VIN 配对",
-                  kind: .text(max: 17, placeholder: "17 位", upper: true)),
-            Field(key: "role", title: "主副表模式", note: "主副表填相同 VIN 自动匹配；副表只接收主表，不连车、不刷卡",
-                  kind: .seg([Opt(v: "0", t: "独立"), Opt(v: "1", t: "主表"), Opt(v: "2", t: "副表")])),
-        ]),
-        FieldGroup(title: "高级与调试", icon: "wrench.and.screwdriver", fields: [
-            Field(key: "fpsov", title: "显示数据帧率", note: "表盘底部显示 dps / avg / fps", kind: .toggle),
-            Field(key: "wpcdbg", title: "无线调试", note: "表盘顶部显示无线供电读数", kind: .toggle),
-            Field(key: "demoboot", title: "开机自动演示", kind: .toggle),
+            Field(key: "stat", title: "行车统计", kind: .toggle),
         ]),
     ]
 
-    static let editableKeys = Set(groups.flatMap(\.fields).map(\.key)).union([
-        "dial", "dialen", "ringd", "ringc", "ringp", "cmpm", "bpst", "bsmm",
-        "blmode", "sched", "extdev1", "extdev2",
-    ])
+    static let advancedFields: [Field] = [
+        Field(key: "fpsov", title: "表盘调试信息", note: "同开同关：底部帧率与顶部无线供电读数", kind: .toggle),
+        Field(key: "log", title: "日志及行车记录", note: "排查问题时开启，平时保持关闭", kind: .toggle),
+        Field(key: "demoboot", title: "开机自动演示", kind: .toggle),
+        Field(key: "diagboot", title: "开机进入诊断页", note: "产测与硬件排障用，平时保持关闭", kind: .toggle),
+    ]
+
+    static let editableKeys = Set(groups.flatMap(\.fields).map(\.key))
+        .union(advancedFields.map(\.key))
+        .union([
+            "dial", "home", "dialen", "ringd", "ringc", "ringp", "cmpm", "bpst", "bsmm",
+            "blmode", "sched", "extdev1", "extdev2", "bootvol", "keyvol", "temp",
+        ])
 }
 
 struct SettingsView: View {
@@ -80,6 +94,9 @@ struct SettingsView: View {
     @State private var draft: [String: String] = [:]
     @State private var schedule: [BrightnessSlot] = []
     @State private var display: DisplayRules?
+    @State private var showAdvanced = false
+    @State private var confirmWifi = false
+    @State private var confirmZbClear = false
 
     private var externalKey: String { "extdev\(draft["src"] ?? "0")" }
     private var timedBrightness: Bool { draft["blmode"] == "1" && draft["sched"] != nil }
@@ -137,8 +154,8 @@ struct SettingsView: View {
                     Section {
                         ForEach(fields) { f in FieldRow(field: f, value: binding(f.key)) }
                         if brightness {
-                            Picker("自动亮度", selection: binding("blmode")) {
-                                Text("关闭").tag("0")
+                            Picker("亮度模式", selection: binding("blmode")) {
+                                Text("固定").tag("0")
                                 Text("定时").tag("1")
                                 if SettingsSpec.notTesla(draft) || draft["blmode"] == "2" {
                                     Text("跟随车机").tag("2")
@@ -147,6 +164,17 @@ struct SettingsView: View {
                             if timedBrightness {
                                 BrightnessScheduleRows(slots: $schedule)
                             }
+                            if session.config["bootvol"] != nil {
+                                Picker("开机提示音", selection: binding("bootvol")) {
+                                    ForEach(SettingsSpec.volumes, id: \.v) { Text($0.t).tag($0.v) }
+                                }
+                            }
+                            if session.config["keyvol"] != nil {
+                                Picker("按键提示音", selection: binding("keyvol")) {
+                                    ForEach(SettingsSpec.volumes, id: \.v) { Text($0.t).tag($0.v) }
+                                }
+                            }
+                            Button("清空零百纪录", role: .destructive) { confirmZbClear = true }
                         }
                         if external { externalDevicePicker }
                     } header: {
@@ -155,9 +183,37 @@ struct SettingsView: View {
                 }
             }
             DisplaySettings(draft: $display)
+            Section {
+                DisclosureGroup("高级与调试", isExpanded: $showAdvanced) {
+                    ForEach(SettingsSpec.advancedFields.filter { session.config[$0.key] != nil }) { f in
+                        FieldRow(field: f, value: binding(f.key))
+                    }
+                    if session.config["temp"] != nil {
+                        Picker("色温", selection: binding("temp")) {
+                            ForEach(SettingsSpec.temps, id: \.v) { Text($0.t).tag($0.v) }
+                        }
+                    }
+                    Button("进入硬件检测（仅本次，不改开机开关）") {
+                        Task { await session.enterDiagnostics() }
+                    }
+                    Button("开启 WiFi 设置") { confirmWifi = true }
+                }
+            }
             if let m = session.message {
                 Section { Text(m).foregroundStyle(.secondary) }
             }
+        }
+        .confirmationDialog("开启 WiFi 设置？", isPresented: $confirmWifi, titleVisibility: .visible) {
+            Button("开启 WiFi 设置") { Task { await session.enterWifiSetup() } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("仪表将重启并开启 WiFi 热点（WeMate-Setup），蓝牙会暂时断开。")
+        }
+        .confirmationDialog("清空零百纪录？", isPresented: $confirmZbClear, titleVisibility: .visible) {
+            Button("清空", role: .destructive) { Task { await session.clearZeroToHundred() } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将清除仪表上保存的零百最好成绩。")
         }
         .disabled(session.busy)
         .safeAreaInset(edge: .bottom) {

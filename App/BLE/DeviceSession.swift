@@ -228,6 +228,47 @@ final class DeviceSession: ObservableObject {
         close()
     }
 
+    /// 一次性切入设备与按键检测页，不改动「开机进入诊断页」开关
+    func enterDiagnostics() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            ble.clearLines()
+            try await ble.write(WM.cmd, "diag")
+            _ = try await statusLine(prefix: "ok")
+            message = "仪表已切入硬件检测页，按中键返回表盘"
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func enterWifiSetup() async {
+        do {
+            ble.clearLines()
+            try await ble.write(WM.cmd, "setup")
+            _ = try? await statusLine(prefix: "setup", timeout: 3)
+            message = "仪表正在重启进入 WiFi 设置"
+        } catch {
+            message = error.localizedDescription
+        }
+        close()
+    }
+
+    func clearZeroToHundred() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            ble.clearLines()
+            try await ble.write(WM.cmd, "zbclear")
+            _ = try await statusLine(prefix: "ok")
+            message = "零百纪录已清空"
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
     // MARK: 升级
 
     /// 整个升级：固件先发 upgrade 等它重启进Boot，再传包
