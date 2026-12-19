@@ -95,12 +95,14 @@ final class BLEClient: NSObject, ObservableObject {
         central.stopScan()
     }
 
-    /// 等一个满足条件的设备出现（升级时等表重启进升级模式用）
-    func waitForDevice(timeout: TimeInterval, where match: @escaping (FoundDevice) -> Bool) async throws -> FoundDevice {
+    /// 等一个满足条件的设备出现（升级时等表重启进升级模式或重启回主程序用）
+    func waitForDevice(timeout: TimeInterval, since: Date? = nil,
+                       where match: @escaping (FoundDevice) -> Bool) async throws -> FoundDevice {
         if !scanning { startScan() }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if let d = found.first(where: { match($0) && $0.lastSeen > Date().addingTimeInterval(-3) }) { return d }
+            let minSeen = since ?? Date().addingTimeInterval(-3)
+            if let d = found.first(where: { match($0) && $0.lastSeen >= minSeen }) { return d }
             try await Task.sleep(nanoseconds: 300_000_000)
         }
         throw BLEError.notFound
@@ -219,8 +221,14 @@ extension BLEClient: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
                                     advertisementData ad: [String: Any], rssi: NSNumber) {
         let uuids = (ad[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
-        let name = (ad[CBAdvertisementDataLocalNameKey] as? String) ?? p.name ?? "WeMate"
-        let upd = uuids.contains(WM.upgradeService) || name.hasSuffix("-UPD")
+        let advName = ad[CBAdvertisementDataLocalNameKey] as? String
+        let isSettings = uuids.contains(WM.settingsService)
+        let upd = uuids.contains(WM.upgradeService) || (!isSettings && (advName ?? p.name ?? "").hasSuffix("-UPD"))
+        var rawName = advName ?? p.name ?? "WeMate"
+        if isSettings && rawName.hasSuffix("-UPD") {
+            rawName = String(rawName.dropLast(4))
+        }
+        let name = rawName
         let id = p.identifier
         let r = rssi.intValue
         onMain {
@@ -229,7 +237,10 @@ extension BLEClient: CBCentralManagerDelegate, CBPeripheralDelegate {
             if let i = self.found.firstIndex(where: { $0.id == id }) {
                 // 名字从扫描回应里来，第一次可能只拿到广播包：有名字了再覆盖
                 var d = dev
-                if name == "WeMate" { d.name = self.found[i].name }
+                if name == "WeMate" {
+                    let prev = self.found[i].name
+                    d.name = (!upd && prev.hasSuffix("-UPD")) ? String(prev.dropLast(4)) : prev
+                }
                 self.found[i] = d
             } else {
                 self.found.append(dev)

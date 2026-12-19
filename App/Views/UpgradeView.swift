@@ -94,7 +94,7 @@ struct UpgradeView: View {
             } header: {
                 Text("在线升级")
             } footer: {
-                Text("固件负责表盘，Boot 负责 WiFi 设置和蓝牙升级。每次更新一项，仪表重启后请重新连接，再检查另一项。升级期间请保持供电。")
+                Text("固件负责表盘，Boot 负责 WiFi 设置和蓝牙升级。每次更新一项，升级完成后会自动尝试重连并刷新版本。升级期间请保持供电。")
             }
 
             Section {
@@ -145,7 +145,11 @@ struct UpgradeView: View {
                         session.message = "连接的仪表已改变，请重新选择升级包"
                         return
                     }
-                    Task { await session.upgrade(p) }
+                    Task {
+                        available = nil
+                        checkText = nil
+                        await session.upgrade(p)
+                    }
                 }
             }
             Button("取消", role: .cancel) { if !localReady { pending = nil } }

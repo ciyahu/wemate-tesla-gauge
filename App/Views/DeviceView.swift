@@ -2,7 +2,6 @@ import SwiftUI
 
 struct DeviceView: View {
     @EnvironmentObject var session: DeviceSession
-    @State private var tab = 0
 
     var body: some View {
         Group {
@@ -37,7 +36,7 @@ struct DeviceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .ready:
                 VStack(spacing: 0) {
-                    Picker("", selection: $tab) {
+                    Picker("", selection: $session.activeTab) {
                         Text("设置").tag(0)
                         Text("升级").tag(1)
                         Text("日志").tag(2)
@@ -46,8 +45,8 @@ struct DeviceView: View {
                     .padding(.horizontal)
                     .padding(.bottom, 6)
                     .disabled(session.busy || session.upgrading)
-                    if tab == 0 { SettingsView() }
-                    else if tab == 1 { UpgradeView() }
+                    if session.activeTab == 0 { SettingsView() }
+                    else if session.activeTab == 1 { UpgradeView() }
                     else { DisconnectLogView() }
                 }
             case .upgradeMode:

@@ -25,6 +25,7 @@ final class DeviceSession: ObservableObject {
     @Published var upgradeProgress: Double = 0
     @Published var upgradeStage = ""
     @Published var upgrading = false
+    @Published var activeTab = 0
 
     let ble: BLEClient
     private(set) var device: FoundDevice?
@@ -115,6 +116,9 @@ final class DeviceSession: ObservableObject {
         config = [:]
         displayRules = ""
         externalDevices = []
+        activeTab = 0
+        upgradeProgress = 0
+        upgradeStage = ""
     }
 
     /// 等一条以 prefix 开头的通知；途中出现 err= 就当失败
@@ -246,7 +250,8 @@ final class DeviceSession: ObservableObject {
                 _ = try? await statusLine(prefix: "upgrading", timeout: 3)
                 ble.disconnect()
                 upgradeStage = "等仪表重启…"
-                let dev = try await ble.waitForDevice(timeout: 45) {
+                let scanStart = Date()
+                let dev = try await ble.waitForDevice(timeout: 45, since: scanStart) {
                     $0.isUpgradeMode && (name.isEmpty || $0.name.hasPrefix(name))
                 }
                 device = dev
@@ -261,14 +266,94 @@ final class DeviceSession: ObservableObject {
                 return
             }
             try await sendPackage(pkg)
-            upgradeStage = (pkg.isRecovery ? "Boot" : "固件") + "升级完成，重启后请重新连接，再检查另一项"
-            ble.disconnect()
-            let v = pkg.imageVersion.map { " \($0)" } ?? ""
-            phase = .done("升级完成\(v)，仪表正在重启。\n大约 10 秒后可以重新连接。")
+            await reconnectAfterUpgrade(pkg, baseName: name, expectedUID: expectedUID, expectedHardware: expectedHardware)
         } catch {
             upgradeStage = "升级失败"
             message = error.localizedDescription
         }
+    }
+
+    private func reconnectAfterUpgrade(_ pkg: WmfwPackage, baseName: String,
+                                       expectedUID: String, expectedHardware: String) async {
+        let what = pkg.isRecovery ? "Boot" : "固件"
+        let verText = pkg.imageVersion.map { " \($0)" } ?? ""
+        ble.disconnect()
+        upgradeStage = "升级完成，等待仪表重启并重连…"
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+
+        let deadline = Date().addingTimeInterval(45)
+        while Date() < deadline {
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0 else { break }
+            let scanStart = Date()
+            do {
+                let dev = try await ble.waitForDevice(timeout: min(12, left), since: scanStart) {
+                    !$0.isUpgradeMode && (baseName.isEmpty || $0.name == baseName)
+                }
+                device = dev
+                upgradeStage = "发现仪表，正在重新连接…"
+                try await ble.connect(dev)
+                let parsed = FormCodec.parse(try await ble.readText(WM.info))
+                info = parsed
+                guard validIdentity, uid == expectedUID, hardwareVersion == expectedHardware else {
+                    ble.disconnect()
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+
+                let targetVer = pkg.imageVersion ?? ""
+                let waitEnd = min(deadline, Date().addingTimeInterval(12))
+                while !targetVer.isEmpty,
+                      (pkg.isRecovery ? recoveryVersion : firmwareVersion) != targetVer,
+                      Date() < waitEnd, ble.isConnected {
+                    upgradeStage = "仪表正在完成安装，刷新版本…"
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard ble.isConnected else { break }
+                    if let raw = try? await ble.readText(WM.info) {
+                        let refreshed = FormCodec.parse(raw)
+                        if refreshed["uid"] == expectedUID { info = refreshed }
+                    }
+                }
+                guard ble.isConnected else {
+                    ble.disconnect()
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+
+                let currentVer = pkg.isRecovery ? recoveryVersion : firmwareVersion
+                let matched = targetVer.isEmpty || currentVer == targetVer
+                if let tok = Keychain.token(for: baseName) {
+                    ble.clearLines()
+                    try await ble.write(WM.auth, "tok=\(tok)")
+                    let r = try await statusLine(prefix: "auth=")
+                    if r == "auth=ok" {
+                        try await loadSettings()
+                        activeTab = 1
+                        upgradeProgress = 0
+                        upgradeStage = ""
+                        phase = .ready
+                        message = matched
+                            ? "\(what)\(verText) 升级成功，已自动重连并刷新版本。"
+                            : "\(what)\(verText) 已写入并重连。当前显示为 \(currentVer)，若主固件较旧，请重启仪表一次后刷新。"
+                        return
+                    }
+                    Keychain.setToken(nil, for: baseName)
+                }
+                try await requestPin()
+                upgradeProgress = 0
+                upgradeStage = ""
+                message = matched
+                    ? "\(what)\(verText) 升级成功，请输入配对码继续连接。"
+                    : "\(what)\(verText) 已写入完成，请输入配对码连接仪表。"
+                return
+            } catch {
+                ble.disconnect()
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
+        ble.disconnect()
+        upgradeStage = "\(what)\(verText) 升级完成"
+        phase = .done("\(what)\(verText) 已写入完成，未能自动重连。\n请返回列表重新连接查看新版本。")
     }
 
     private func sendPackage(_ pkg: WmfwPackage) async throws {
