@@ -22,9 +22,21 @@ enum DisconnectLogs {
             let interval = word(i + 12) * 125
             let millis = String(format: "%u.%02u", interval / 100, interval % 100)
             let local = bytes[i + 18] == 0 ? "" : "  固件主动重连"
-            report += "开机 #\(dword(i)) +\(dword(i + 4))s  reason=\(Int32(bitPattern: reason)) (0x\(String(reason, radix: 16, uppercase: true)))  间隔 \(millis) ms  延迟 \(word(i + 14))  监督超时 \(word(i + 16) * 10) ms\(local)\n"
+            let detail = formatDetail(bytes[i + 19])
+            report += "开机 #\(dword(i)) +\(dword(i + 4))s  reason=\(Int32(bitPattern: reason)) (0x\(String(reason, radix: 16, uppercase: true)))  间隔 \(millis) ms  延迟 \(word(i + 14))  监督超时 \(word(i + 16) * 10) ms\(local)\(detail)\n"
         }
         return report
+    }
+
+    private static func formatDetail(_ detail: UInt8) -> String {
+        if detail == 0 { return "" }
+        if (detail & 0x80) != 0 { return " (写失败 status=\(detail & 0x7F))" }
+        switch detail {
+        case 1: return " (写超时)"
+        case 2: return " (重连超时)"
+        case 3: return " (主动切换/辅助)"
+        default: return " (detail=\(detail))"
+        }
     }
 }
 

@@ -43,6 +43,8 @@ final class DeviceSession: ObservableObject {
     var recoveryVersion: String { info["rec"] ?? "" }
     var uid: String { info["uid"] ?? "" }
     var hardwareVersion: String { info["rev"].map { "V" + $0 } ?? "—" }
+    var isExt33: Bool { info["ext33"] == "1" }
+    var isCarPaired: Bool { info["carpair"] == "1" }
     var validIdentity: Bool {
         guard info["hw"] == "p4", let rev = info["rev"], !rev.isEmpty,
               uid.count == 5, let id = Int(uid), (10001...99999).contains(id) else { return false }
@@ -170,6 +172,9 @@ final class DeviceSession: ObservableObject {
     }
 
     func loadSettings() async throws {
+        if let rawInfo = try? await ble.readText(WM.info) {
+            info = FormCodec.parse(rawInfo)
+        }
         var values = FormCodec.parse(try await ble.readText(WM.cfg))
         let rules = ble.supports(WM.disp) ? try await ble.readText(WM.disp) : ""
         var devices: [ExternalDevice] = []
@@ -264,6 +269,49 @@ final class DeviceSession: ObservableObject {
             try await ble.write(WM.cmd, "zbclear")
             _ = try await statusLine(prefix: "ok")
             message = "零百纪录已清空"
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    /// 33 字节原厂非凡模块：触发车机蓝牙辅助刷卡配对（与原厂蓝牙直连共用配对信息）
+    func startCarPair() async {
+        guard phase == .ready, !busy else { return }
+        busy = true
+        message = "正在连接车机蓝牙…"
+        defer { busy = false }
+        do {
+            ble.clearLines()
+            try await ble.write(WM.cmd, "carpair")
+            let deadline = Date().addingTimeInterval(65)
+            while true {
+                let left = deadline.timeIntervalSinceNow
+                guard left > 0 else {
+                    throw BLEError.device("等待刷卡超时，请确认车辆已唤醒并靠近车机后重试")
+                }
+                let line = try await ble.nextLine(timeout: left)
+                if line.hasPrefix("err=") { throw BLEError.device(Self.errText(line)) }
+                guard line.hasPrefix("carpair=") else { continue }
+                let st = String(line.dropFirst(8))
+                switch st {
+                case "connecting":
+                    message = "正在连接车机蓝牙…"
+                case "tap":
+                    message = "请在车机弹窗后刷钥匙卡…"
+                case "ok":
+                    try await loadSettings()
+                    message = "车机蓝牙辅助配对成功！配对信息已与原厂蓝牙直连共用。"
+                    return
+                case "novin":
+                    throw BLEError.device("尚未获取到车辆 VIN，请先唤醒车辆或在上方填写 VIN 后保存")
+                case "timeout":
+                    throw BLEError.device("等待刷卡超时，请确认车辆已唤醒并靠近车机后重试")
+                default:
+                    throw BLEError.device("当前无法启动车机蓝牙辅助配对（\(st)）")
+                }
+            }
+        } catch BLEError.timeout {
+            message = "等待刷卡超时，请确认车辆已唤醒并靠近车机后重试"
         } catch {
             message = error.localizedDescription
         }

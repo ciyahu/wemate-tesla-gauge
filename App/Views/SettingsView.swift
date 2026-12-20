@@ -97,6 +97,7 @@ struct SettingsView: View {
     @State private var showAdvanced = false
     @State private var confirmWifi = false
     @State private var confirmZbClear = false
+    @State private var confirmCarPair = false
 
     private var externalKey: String { "extdev\(draft["src"] ?? "0")" }
     private var timedBrightness: Bool { draft["blmode"] == "1" && draft["sched"] != nil }
@@ -177,6 +178,16 @@ struct SettingsView: View {
                             Button("清空零百纪录", role: .destructive) { confirmZbClear = true }
                         }
                         if external { externalDevicePicker }
+                        if fields.contains(where: { $0.key == "src" }) && session.isExt33 {
+                            if session.isCarPaired {
+                                Text("车机蓝牙辅助：已配对（自动辅助获取时间，与原厂蓝牙直连共用配对信息）")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Text("当前为 33 字节原厂非凡模块。可授权车机蓝牙辅助获取时间等车况（仅读数据，不作为车钥匙解锁，与原厂蓝牙直连共用配对信息）。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Button("使用车机蓝牙辅助获取信息") { confirmCarPair = true }
+                            }
+                        }
                     } header: {
                         Label(g.title, systemImage: g.icon)
                     }
@@ -214,6 +225,12 @@ struct SettingsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将清除仪表上保存的零百最好成绩。")
+        }
+        .confirmationDialog("车机蓝牙辅助配对", isPresented: $confirmCarPair, titleVisibility: .visible) {
+            Button("开始配对") { Task { await session.startCarPair() } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将连接车机蓝牙并触发刷卡配对（仅用于辅助获取时间等车况，不会解锁车辆），配对信息与原厂蓝牙直连共用。\n\n请准备好车辆钥匙卡，在车机中控弹窗提示时刷卡。继续？")
         }
         .disabled(session.busy)
         .safeAreaInset(edge: .bottom) {
