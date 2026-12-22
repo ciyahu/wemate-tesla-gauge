@@ -64,7 +64,19 @@ struct DisplayRules {
 }
 
 struct DisplaySettings: View {
+    private enum PickerTarget: Identifiable {
+        case base
+        case stop(UUID)
+        var id: String {
+            switch self {
+            case .base: return "base"
+            case .stop(let uuid): return uuid.uuidString
+            }
+        }
+    }
+
     @Binding var draft: DisplayRules?
+    @State private var pickerTarget: PickerTarget?
 
     var body: some View {
         Group {
@@ -75,31 +87,56 @@ struct DisplaySettings: View {
                     Label("显示与开机", systemImage: "display")
                 }
                 Section {
-                    ColorPicker("默认颜色", selection: color(rules.baseColor), supportsOpacity: false)
+                    HStack(spacing: 12) {
+                        colorSquare(rules.wrappedValue.baseColor) {
+                            pickerTarget = .base
+                        }
+                        Text("默认  0 km/h")
+                            .font(.system(.title3, design: .rounded).weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(Self.swiftColor(rules.wrappedValue.baseColor))
+                            .onTapGesture { pickerTarget = .base }
+                        Spacer()
+                        Text("点色块改色")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+
                     ForEach(rules.stops) { $stop in
-                        VStack(spacing: 8) {
-                            HStack {
-                                Text("车速超过")
-                                Spacer()
+                        let targetColor = Self.swiftColor(stop.color)
+                        HStack(spacing: 12) {
+                            colorSquare(stop.color) {
+                                pickerTarget = .stop(stop.id)
+                            }
+                            HStack(spacing: 4) {
                                 TextField("0–998", text: Binding(
                                     get: { stop.threshold },
                                     set: { stop.threshold = String($0.filter { $0.isASCII && $0.isNumber }.prefix(3)) }
                                 ))
                                 .keyboardType(.numberPad)
-                                .multilineTextAlignment(.trailing)
+                                .font(.system(.title3, design: .rounded).weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(targetColor)
+                                .frame(width: 56)
                                 .accessibilityLabel("变色阈值")
-                                Text("km/h").foregroundStyle(.secondary)
+                                Text("km/h")
+                                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                    .foregroundStyle(targetColor)
                             }
-                            ColorPicker("速度数字颜色", selection: color($stop.color), supportsOpacity: false)
-                            Button("移除此阈值", role: .destructive) {
+                            Spacer()
+                            Button(role: .destructive) {
                                 let id = stop.id
                                 rules.wrappedValue.stops.removeAll { $0.id == id }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.subheadline)
                             }
                             .buttonStyle(.borderless)
-                            .font(.footnote)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .padding(.vertical, 2)
                     }
+
                     Button {
                         let stops = rules.wrappedValue.stops
                         let used = Set(stops.compactMap { Int($0.threshold) })
@@ -109,6 +146,7 @@ struct DisplaySettings: View {
                         Label("添加车速阈值", systemImage: "plus")
                     }
                     .disabled(rules.wrappedValue.stops.count >= DisplayRules.limit)
+
                     if rules.wrappedValue.encoded == nil {
                         Text("请输入 0–998 的整数，同一车速只能设一个阈值。")
                             .font(.caption).foregroundStyle(.orange)
@@ -116,7 +154,11 @@ struct DisplaySettings: View {
                 } header: {
                     Text("速度数字颜色")
                 } footer: {
-                    Text("车速超过阈值时，使用已超过的最高阈值对应的颜色。")
+                    Text("点击色块选颜色，点击速度数值改阈值。车速超过阈值时，使用已超过的最高阈值对应的颜色。")
+                }
+                .sheet(item: $pickerTarget) { target in
+                    NativeColorPickerSheet(rgb: bindingFor(target, rules: rules))
+                        .ignoresSafeArea()
                 }
             } else {
                 Section("显示与开机") {
@@ -126,19 +168,82 @@ struct DisplaySettings: View {
         }
     }
 
-    private func color(_ rgb: Binding<UInt32>) -> Binding<Color> {
-        Binding(
-            get: {
-                let value = rgb.wrappedValue
-                return Color(red: Double((value >> 16) & 255) / 255,
-                             green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
-            },
-            set: { value in
-                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-                guard UIColor(value).getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
-                func byte(_ c: CGFloat) -> UInt32 { UInt32((min(max(c, 0), 1) * 255).rounded()) }
-                rgb.wrappedValue = (byte(r) << 16) | (byte(g) << 8) | byte(b)
-            }
-        )
+    private func colorSquare(_ rgb: UInt32, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Self.swiftColor(rgb))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(Color.white.opacity(0.28), lineWidth: 1)
+                )
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("选择颜色")
+    }
+
+    private func bindingFor(_ target: PickerTarget, rules: Binding<DisplayRules>) -> Binding<UInt32> {
+        switch target {
+        case .base:
+            return rules.baseColor
+        case .stop(let id):
+            return Binding(
+                get: { rules.wrappedValue.stops.first(where: { $0.id == id })?.color ?? 0xFFFFFF },
+                set: { newValue in
+                    if let idx = rules.wrappedValue.stops.firstIndex(where: { $0.id == id }) {
+                        rules.wrappedValue.stops[idx].color = newValue
+                    }
+                }
+            )
+        }
+    }
+
+    static func swiftColor(_ value: UInt32) -> Color {
+        Color(red: Double((value >> 16) & 255) / 255,
+              green: Double((value >> 8) & 255) / 255,
+              blue: Double(value & 255) / 255)
+    }
+
+    static func uiColor(_ value: UInt32) -> UIColor {
+        UIColor(red: CGFloat((value >> 16) & 255) / 255,
+                green: CGFloat((value >> 8) & 255) / 255,
+                blue: CGFloat(value & 255) / 255,
+                alpha: 1)
+    }
+
+    static func rgbFrom(_ color: UIColor) -> UInt32 {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 0xFFFFFF }
+        func byte(_ c: CGFloat) -> UInt32 { UInt32((min(max(c, 0), 1) * 255).rounded()) }
+        return (byte(r) << 16) | (byte(g) << 8) | byte(b)
+    }
+}
+
+private struct NativeColorPickerSheet: UIViewControllerRepresentable {
+    @Binding var rgb: UInt32
+
+    func makeCoordinator() -> Coordinator { Coordinator(rgb: $rgb) }
+
+    func makeUIViewController(context: Context) -> UIColorPickerViewController {
+        let vc = UIColorPickerViewController()
+        vc.supportsAlpha = false
+        vc.selectedColor = DisplaySettings.uiColor(rgb)
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: UIColorPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIColorPickerViewControllerDelegate {
+        @Binding var rgb: UInt32
+        init(rgb: Binding<UInt32>) { _rgb = rgb }
+        func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
+            rgb = DisplaySettings.rgbFrom(viewController.selectedColor)
+        }
+        func colorPickerViewController(_ viewController: UIColorPickerViewController,
+                                       didSelect color: UIColor,
+                                       continuously: Bool) {
+            rgb = DisplaySettings.rgbFrom(color)
+        }
     }
 }

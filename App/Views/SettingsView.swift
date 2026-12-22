@@ -158,9 +158,7 @@ struct SettingsView: View {
                             Picker("亮度模式", selection: binding("blmode")) {
                                 Text("固定").tag("0")
                                 Text("定时").tag("1")
-                                if SettingsSpec.notTesla(draft) || draft["blmode"] == "2" {
-                                    Text("跟随车机").tag("2")
-                                }
+                                Text("自动（车机/光感）").tag("2")
                             }
                             if timedBrightness {
                                 BrightnessScheduleRows(slots: $schedule)
@@ -299,9 +297,6 @@ struct SettingsView: View {
             updated[key] = value
             if key == "src", value != oldValue {
                 DialSettings.adjustForSource(&updated)
-                if value == "0", updated["blmode"] == "2" {
-                    updated["blmode"] = schedule.isEmpty ? "0" : "1"
-                }
             }
             if key == "blmode", value == "1", value != oldValue, schedule.isEmpty, updated["sched"] != nil {
                 schedule = BrightnessSlot.defaults

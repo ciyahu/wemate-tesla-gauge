@@ -16,13 +16,18 @@ struct UpdateInfo: Decodable {
 }
 
 struct UpgradeView: View {
+    private enum CheckState {
+        case idle
+        case checking
+        case upToDate
+        case available(UpdateInfo, String?)
+        case failed(String)
+    }
+
     @EnvironmentObject var session: DeviceSession
-    @State private var recovery = false
-    private var busy: Bool { checking || downloading || session.upgrading }
-    @State private var checking = false
-    @State private var available: UpdateInfo?
-    @State private var checkText: String?
-    @State private var downloading = false
+    @State private var mainState: CheckState = .idle
+    @State private var bootState: CheckState = .idle
+    @State private var downloadingTarget: String?
     @State private var picking = false
     @State private var localBoot = false
     @State private var pickerUID = ""
@@ -32,6 +37,9 @@ struct UpgradeView: View {
     @State private var pendingName = ""
     @State private var confirming = false
     @State private var pendingUID = ""
+
+    private var actionBusy: Bool { downloadingTarget != nil || session.upgrading }
+    private var checkKey: String { "\(session.uid)|\(session.firmwareVersion)|\(session.recoveryVersion)|\(session.validIdentity)" }
 
     var body: some View {
         Form {
@@ -61,40 +69,16 @@ struct UpgradeView: View {
             }
 
             Section {
-                ForEach([false, true], id: \.self) { isBoot in
-                    Button {
-                        Task { await check(recovery: isBoot) }
-                    } label: {
-                        HStack {
-                            Text(isBoot ? "检查 Boot 更新" : "检查固件更新")
-                            Spacer()
-                            if checking && recovery == isBoot { ProgressView() }
-                        }
-                    }
-                    .disabled(busy || !session.validIdentity)
+                updateRow(title: "固件", current: session.firmwareVersion, target: "main", state: mainState)
+                updateRow(title: "Boot", current: session.recoveryVersion, target: "recovery", state: bootState)
+                Button("重新检查更新") {
+                    Task { await checkAll() }
                 }
-                if let t = checkText { Text("\(recovery ? "Boot" : "固件") · \(t)").font(.subheadline).foregroundStyle(.secondary) }
-                if let u = available, u.update, let v = u.version {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("\(recovery ? "Boot" : "固件") 新版本 \(v)").font(.headline)
-                        if let n = u.notes, !n.isEmpty { Text(n).font(.subheadline).foregroundStyle(.secondary) }
-                        if let s = u.size { Text(String(format: "%.1f MB", Double(s) / 1_048_576)).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    Button {
-                        Task { await downloadAndUpgrade(u) }
-                    } label: {
-                        HStack {
-                            Text(downloading ? "下载中…" : (recovery ? "下载并升级 Boot" : "下载并升级固件"))
-                            Spacer()
-                            if downloading { ProgressView() }
-                        }
-                    }
-                    .disabled(busy || !session.validIdentity)
-                }
+                .disabled(actionBusy || !session.validIdentity)
             } header: {
                 Text("在线升级")
             } footer: {
-                Text("固件负责表盘，Boot 负责 WiFi 设置和蓝牙升级。每次更新一项，升级完成后会自动尝试重连并刷新版本。升级期间请保持供电。")
+                Text("固件负责表盘，Boot 负责 WiFi 设置和蓝牙升级。进入页面自动检查更新，每次更新一项，升级完成后会自动尝试重连并刷新版本。升级期间请保持供电。")
             }
 
             Section {
@@ -107,7 +91,7 @@ struct UpgradeView: View {
                         pending = nil
                         picking = true
                     }
-                    .disabled(busy || !session.validIdentity)
+                    .disabled(actionBusy || !session.validIdentity)
                 }
                 if let error = fileError {
                     Text(error).foregroundStyle(.red)
@@ -117,7 +101,7 @@ struct UpgradeView: View {
                     Button("升级\(pkg.isRecovery ? " Boot " : "固件 ")\(pkg.imageVersion ?? "")") {
                         confirming = true
                     }
-                    .disabled(busy || !session.validIdentity)
+                    .disabled(actionBusy || !session.validIdentity)
                 }
             } header: {
                 Text("手动升级")
@@ -128,6 +112,9 @@ struct UpgradeView: View {
             if let m = session.message {
                 Section { Text(m) }
             }
+        }
+        .task(id: checkKey) {
+            await checkAll()
         }
         .sheet(isPresented: $picking) {
             PackagePicker { url in
@@ -146,14 +133,72 @@ struct UpgradeView: View {
                         return
                     }
                     Task {
-                        available = nil
-                        checkText = nil
                         await session.upgrade(p)
+                        await checkAll()
                     }
                 }
             }
             Button("取消", role: .cancel) { if !localReady { pending = nil } }
         }
+    }
+
+    @ViewBuilder
+    private func updateRow(title: String, current: String, target: String, state: CheckState) -> some View {
+        let isDownloading = downloadingTarget == target
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(title).font(.headline)
+                    Text(current.isEmpty ? "未检测到" : current)
+                        .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                }
+                switch state {
+                case .idle, .checking:
+                    Text("正在检查更新…").font(.caption).foregroundStyle(.secondary)
+                case .upToDate:
+                    Text("已是最新版本").font(.caption).foregroundStyle(.secondary)
+                case let .available(u, sourceNote):
+                    let sizeText = u.size.map { String(format: "%.1f MB", Double($0) / 1_048_576) }
+                    let parts = [sizeText, u.notes?.isEmpty == false ? u.notes : nil, sourceNote].compactMap { $0 }
+                    if !parts.isEmpty {
+                        Text(parts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("发现新版本 \(u.version ?? "")").font(.caption).foregroundStyle(.secondary)
+                    }
+                case let .failed(err):
+                    Text("检查失败：\(err)").font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Spacer(minLength: 8)
+            switch state {
+            case .idle, .checking:
+                ProgressView()
+            case let .available(u, _):
+                Button {
+                    Task { await downloadAndUpgrade(u, isBoot: target == "recovery") }
+                } label: {
+                    if isDownloading {
+                        ProgressView().tint(.white)
+                    } else {
+                        Text("更新 \(u.version ?? "")").monospacedDigit()
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(actionBusy || !session.validIdentity)
+            case .upToDate:
+                Button("已是最新") {}
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(true)
+            case .failed:
+                Button("暂无更新") {}
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(true)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private var confirmTitle: String {
@@ -171,46 +216,56 @@ struct UpgradeView: View {
         return try JSONDecoder().decode(type, from: data)
     }
 
-    private func check(recovery isBoot: Bool) async {
-        guard !busy, session.validIdentity else { return }
-        recovery = isBoot
-        checking = true
-        defer { checking = false }
-        available = nil
-        checkText = nil
+    private func checkAll() async {
+        guard session.validIdentity else {
+            mainState = .idle
+            bootState = .idle
+            return
+        }
+        mainState = .checking
+        bootState = .checking
+        let fw = session.firmwareVersion
+        let rec = session.recoveryVersion
+        async let mainResult = checkTarget(recovery: false, current: fw)
+        async let bootResult = checkTarget(recovery: true, current: rec)
+        let (m, b) = await (mainResult, bootResult)
+        mainState = m
+        bootState = b
+    }
+
+    private func checkTarget(recovery isBoot: Bool, current: String) async -> CheckState {
+        guard !current.isEmpty else { return .failed("未检测到当前版本") }
+        let target = isBoot ? "recovery" : "main"
         var c = URLComponents(string: WM.serverBase + "/api/p4/check")!
-        c.queryItems = [URLQueryItem(name: "ver", value: recovery ? session.recoveryVersion : session.firmwareVersion),
-                        URLQueryItem(name: "hw", value: "p4"),
-                        URLQueryItem(name: "target", value: recovery ? "recovery" : "main")]
+        c.queryItems = [
+            URLQueryItem(name: "ver", value: current),
+            URLQueryItem(name: "hw", value: "p4"),
+            URLQueryItem(name: "target", value: target),
+        ]
         do {
-            let target = recovery ? "recovery" : "main"
             if let u = try? await fetch(UpdateInfo.self, from: c.url!),
                u.target == target, u.update || u.latest != nil {
-                if u.update { available = u } else { checkText = "没有更新版本" }
-                return
+                return u.update ? .available(u, nil) : .upToDate
             }
-            // An empty catalogue or an unavailable server can use the public release mirror.
             let mirror = URL(string: "https://github.com/ciyahu/wemate-tesla-gauge/releases/latest/download/p4.json")!
             let releases = try await fetch([String: UpdateInfo].self, from: mirror)
             guard let u = releases[target], u.target == target, let version = u.version,
                   u.update, u.url?.hasPrefix("https://github.com/ciyahu/wemate-tesla-gauge/releases/download/") == true
             else { throw URLError(.badServerResponse) }
-            if versionLess(recovery ? session.recoveryVersion : session.firmwareVersion, version) {
-                available = u
-                checkText = "下载来源为 GitHub Releases"
-            } else {
-                checkText = "没有更新版本"
+            if versionLess(current, version) {
+                return .available(u, "GitHub")
             }
+            return .upToDate
         } catch {
-            checkText = "检查失败：\(error.localizedDescription)"
+            return .failed(error.localizedDescription)
         }
     }
 
-    private func downloadAndUpgrade(_ u: UpdateInfo) async {
+    private func downloadAndUpgrade(_ u: UpdateInfo, isBoot: Bool) async {
         guard let path = u.url, let url = URL(string: path.hasPrefix("http") ? path : WM.serverBase + path) else { return }
         let uid = session.uid
-        downloading = true
-        defer { downloading = false }
+        downloadingTarget = isBoot ? "recovery" : "main"
+        defer { downloadingTarget = nil }
         do {
             let (data, response) = try await URLSession.shared.data(from: url)
             guard (response as? HTTPURLResponse)?.statusCode == 200,
@@ -219,7 +274,7 @@ struct UpgradeView: View {
             let got = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
             guard got == u.sha256?.lowercased() else { throw WmfwPackage.Bad.hash }
             let pkg = try WmfwPackage(data)
-            guard pkg.isRecovery == recovery, let version = u.version, pkg.imageVersion == version
+            guard pkg.isRecovery == isBoot, let version = u.version, pkg.imageVersion == version
             else { throw WmfwPackage.Bad.target(pkg.target) }
             localReady = false
             fileError = nil
