@@ -334,20 +334,47 @@ final class DeviceSession: ObservableObject {
             if phase != .upgradeMode {
                 upgradeStage = "让仪表进入升级模式…"
                 ble.clearLines()
-                try await ble.write(WM.cmd, "upgrade")
-                // 回 upgrading 后它就重启了，通知可能来不及到：不强求
-                _ = try? await statusLine(prefix: "upgrading", timeout: 3)
-                ble.disconnect()
-                upgradeStage = "等仪表重启…"
-                let scanStart = Date()
-                let dev = try await ble.waitForDevice(timeout: 45, since: scanStart) {
-                    $0.isUpgradeMode && (name.isEmpty || $0.name.hasPrefix(name))
+                do {
+                    try await ble.write(WM.cmd, "upgrade")
+                    // 回 upgrading 后它就重启了，通知可能来不及到：仅仪表明确报错（如 err=recovery）才中止
+                    _ = try await statusLine(prefix: "upgrading", timeout: 4)
+                } catch let BLEError.device(msg) {
+                    throw BLEError.device(msg)
+                } catch {
+                    // 写响应或通知被表重启打断属正常现象，直接进入扫 -UPD 重连
                 }
-                device = dev
-                upgradeStage = "连接升级模式…"
-                try await ble.connect(dev)
-                info = FormCodec.parse(try await ble.readText(WM.updInfo))
-                phase = .upgradeMode
+                ble.disconnect()
+                upgradeStage = "等仪表重启进入升级模式…"
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+
+                let deadline = Date().addingTimeInterval(55)
+                var connectedUpd = false
+                var lastErr: Error?
+                while Date() < deadline {
+                    let left = deadline.timeIntervalSinceNow
+                    guard left > 0 else { break }
+                    let scanStart = Date()
+                    do {
+                        let dev = try await ble.waitForDevice(timeout: min(15, left), since: scanStart) {
+                            $0.isUpgradeMode && (name.isEmpty || $0.name.hasPrefix(name))
+                        }
+                        device = dev
+                        upgradeStage = "连接升级模式…"
+                        try await ble.connect(dev)
+                        info = FormCodec.parse(try await ble.readText(WM.updInfo))
+                        phase = .upgradeMode
+                        connectedUpd = true
+                        break
+                    } catch {
+                        ble.disconnect()
+                        lastErr = error
+                        upgradeStage = "等待升级模式重连…"
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    }
+                }
+                if !connectedUpd {
+                    throw lastErr ?? BLEError.notFound
+                }
             }
             guard validIdentity, uid == expectedUID, hardwareVersion == expectedHardware else {
                 ble.disconnect()
