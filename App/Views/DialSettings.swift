@@ -22,34 +22,95 @@ struct DialSettings: View {
         SettingsSpec.dials.filter { Self.available(Int($0.v) ?? 0, source: source) }
     }
 
+    private var dialIds: [Int] {
+        var ids = availableDials.compactMap { Int($0.v) }
+        if !ids.contains(current) { ids.insert(current, at: 0) }
+        return ids
+    }
+
+    private func dialTitle(_ id: Int) -> String {
+        SettingsSpec.dials.first { Int($0.v) == id }?.t ?? "当前表盘（编号 \(id)）"
+    }
+
+    private func selectDial(_ next: Int) {
+        var updated = values
+        updated["dial"] = String(next)
+        if updated["home"] != nil {
+            updated["home"] = String(next)
+        }
+        Self.adjustForSource(&updated)
+        values = updated
+    }
+
     var body: some View {
         Section {
-            Picker("默认表盘", selection: Binding(
-                get: { current },
-                set: { next in
-                    var updated = values
-                    updated["dial"] = String(next)
-                    Self.adjustForSource(&updated)
-                    values = updated
-                }
-            )) {
-                ForEach(availableDials, id: \.v) { dial in
-                    Text(dial.t).tag(Int(dial.v) ?? 0)
-                }
-                if !availableDials.contains(where: { Int($0.v) == current }) {
-                    Text("当前表盘（编号 \(current)）").tag(current)
-                }
-            }
-            if values["home"] != nil {
-                Picker("设为主表盘", selection: Binding(
-                    get: { Int(values["home"] ?? "") ?? current },
-                    set: { values["home"] = String($0) }
+            let ids = dialIds
+            let curIndex = ids.firstIndex(of: current) ?? 0
+            VStack(spacing: 10) {
+                TabView(selection: Binding(
+                    get: { current },
+                    set: { selectDial($0) }
                 )) {
-                    ForEach(availableDials, id: \.v) { dial in
-                        Text(dial.t).tag(Int(dial.v) ?? 0)
+                    ForEach(ids, id: \.self) { id in
+                        VStack(spacing: 10) {
+                            Image("dial_\(id)")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 188, height: 188)
+                                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                            Text(dialTitle(id))
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .tag(id)
                     }
                 }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: 236)
+
+                HStack(spacing: 12) {
+                    Button {
+                        guard curIndex > 0 else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) { selectDial(ids[curIndex - 1]) }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(curIndex <= 0)
+                    .opacity(curIndex > 0 ? 1 : 0.25)
+
+                    HStack(spacing: 5) {
+                        ForEach(Array(ids.enumerated()), id: \.offset) { idx, id in
+                            Capsule()
+                                .fill(idx == curIndex ? Color.accentColor : Color.secondary.opacity(0.35))
+                                .frame(width: idx == curIndex ? 16 : 6, height: 6)
+                                .onTapGesture {
+                                    withAnimation(.easeInOut(duration: 0.2)) { selectDial(id) }
+                                }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    Button {
+                        guard curIndex + 1 < ids.count else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) { selectDial(ids[curIndex + 1]) }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(curIndex + 1 >= ids.count)
+                    .opacity(curIndex + 1 < ids.count ? 1 : 0.25)
+                }
+
+                Text("左右滑动切换 · \(curIndex + 1) / \(ids.count)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+            .padding(.vertical, 6)
             let options = Self.allowedVariants(current, source: source)
             if Self.hasVariantSettings(current, in: values), options.count > 1 {
                 Picker("表盘样式", selection: Binding(
@@ -147,6 +208,7 @@ struct DialSettings: View {
         if !available(dial, source: source) {
             dial = 0
             values["dial"] = "0"
+            if values["home"] != nil { values["home"] = "0" }
         }
         let options = allowedVariants(dial, source: source)
         let saved = variant(dial, in: values)
